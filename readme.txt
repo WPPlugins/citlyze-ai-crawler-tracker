@@ -4,7 +4,7 @@ Tags: ai, seo, aeo, geo, analytics
 Requires at least: 6.0
 Tested up to: 7.0
 Requires PHP: 7.2
-Stable tag: 2.1.0
+Stable tag: 2.2.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -89,6 +89,9 @@ If a database backup leaks, rotate the site key in Citlyze under AI Crawlers > I
 3. User-triggered agents and verification diagnostics: verified totals kept separate from unverified user-agent claims.
 
 == Changelog ==
+
+= 2.2.0 =
+* Hits reported by the plugin are now labeled with their own source in the Citlyze dashboard, so plugin-collected traffic can be told apart from other collectors.
 
 = 2.1.0 =
 

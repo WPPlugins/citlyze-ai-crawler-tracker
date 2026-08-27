@@ -3,7 +3,7 @@
  * Plugin Name: AI Crawler Tracker by Citlyze
  * Plugin URI: https://citlyze.com/integrations
  * Description: Track verified AI crawler visits and referrals from AI answer engines in Citlyze.
- * Version: 2.1.0
+ * Version: 2.2.0
  * Author: Citlyze
  * Author URI: https://citlyze.com
  * License: GPLv2 or later
@@ -18,7 +18,7 @@ if (!defined('ABSPATH')) {
 }
 
 const CITLYZE_CRAWLER_OPTION = 'citlyze_crawler_tracker_settings';
-const CITLYZE_CRAWLER_VERSION = '2.1.0';
+const CITLYZE_CRAWLER_VERSION = '2.2.0';
 
 /** Lowercased user-agent tokens for crawlers that issue live page requests.
  * Tokens used only as robots.txt controls are excluded, since no fetcher sends
@@ -500,6 +500,9 @@ function citlyze_crawler_maybe_report() {
         // status breakdown, so report 'unknown' instead.
         'status' => function_exists('is_404') && is_404() ? '404' : 'unknown',
         'method' => $method,
+        // Ingest-source label: the dashboard separates plugin-reported hits
+        // from other collectors. Optional field; schema stays "2".
+        'source' => 'wordpress',
     );
     if ($is_ai_referral && $utm_is_ai) {
         $event['utmSource'] = $utm_source;
