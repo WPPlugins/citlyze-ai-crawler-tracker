@@ -3,7 +3,7 @@
  * Plugin Name: AI Crawler Tracker by Citlyze
  * Plugin URI: https://citlyze.com/integrations
  * Description: Track verified AI crawler visits and referrals from AI answer engines in Citlyze.
- * Version: 2.2.0
+ * Version: 2.3.0
  * Author: Citlyze
  * Author URI: https://citlyze.com
  * License: GPLv2 or later
@@ -18,7 +18,23 @@ if (!defined('ABSPATH')) {
 }
 
 const CITLYZE_CRAWLER_OPTION = 'citlyze_crawler_tracker_settings';
-const CITLYZE_CRAWLER_VERSION = '2.2.0';
+const CITLYZE_CRAWLER_VERSION = '2.3.0';
+const CITLYZE_CRAWLER_SCHEMA = '3';
+const CITLYZE_CRAWLER_DB_VERSION = '1';
+const CITLYZE_CRAWLER_DB_VERSION_OPTION = 'citlyze_crawler_db_version';
+const CITLYZE_CRAWLER_LISTS_OPTION = 'citlyze_crawler_detection_lists';
+const CITLYZE_CRAWLER_STATE_OPTION = 'citlyze_crawler_delivery_state';
+const CITLYZE_CRAWLER_FLUSH_HOOK = 'citlyze_crawler_flush_queue';
+const CITLYZE_CRAWLER_LISTS_HOOK = 'citlyze_crawler_refresh_lists';
+// Queue bounds: at most this many undelivered events are kept (oldest go
+// first), a batch carries at most 50 events and ~200 KB, and an event that
+// could not be delivered within a day or after 8 attempts is dropped.
+const CITLYZE_CRAWLER_QUEUE_CAP = 5000;
+const CITLYZE_CRAWLER_BATCH_EVENTS = 50;
+const CITLYZE_CRAWLER_BATCH_BYTES = 200000;
+const CITLYZE_CRAWLER_MAX_ATTEMPTS = 8;
+const CITLYZE_CRAWLER_MAX_AGE_SECONDS = 86400;
+
 
 /** Lowercased user-agent tokens for crawlers that issue live page requests.
  * Tokens used only as robots.txt controls are excluded, since no fetcher sends
@@ -108,21 +124,142 @@ function citlyze_crawler_ai_referrer_hosts() {
     );
 }
 
-function citlyze_crawler_is_ai_referrer($referrer) {
-    if ($referrer === '') {
+/** Cloudflare's published edge ranges. CF-Connecting-IP is trusted only when
+ * the request itself comes from one of these; otherwise any visitor could
+ * set the header. The daily signed detection list keeps them current between
+ * plugin releases. */
+function citlyze_crawler_cloudflare_ranges() {
+    return array(
+        '173.245.48.0/20', '103.21.244.0/22', '103.22.200.0/22', '103.31.4.0/22',
+        '141.101.64.0/18', '108.162.192.0/18', '190.93.240.0/20', '188.114.96.0/20',
+        '197.234.240.0/22', '198.41.128.0/17', '162.158.0.0/15', '104.16.0.0/13',
+        '104.24.0.0/14', '172.64.0.0/13', '131.0.72.0/22',
+        '2400:cb00::/32', '2606:4700::/32', '2803:f800::/32', '2405:b500::/32',
+        '2405:8100::/32', '2a06:98c0::/29', '2c0f:f248::/32',
+    );
+}
+
+/** Browser user agents no detection token may match, and hosts the AI
+ * referrer list may never contain. A downloaded list breaking either rule is
+ * refused: a bad list must never make the plugin report human visitors. */
+function citlyze_crawler_guard_browser_samples() {
+    return array(
+        'mozilla/5.0 (windows nt 10.0; win64; x64) applewebkit/537.36 (khtml, like gecko) chrome/126.0.0.0 safari/537.36 edg/126.0.0.0',
+        'mozilla/5.0 (iphone; cpu iphone os 17_5 like mac os x) applewebkit/605.1.15 (khtml, like gecko) version/17.5 mobile/15e148 safari/604.1',
+        'mozilla/5.0 (macintosh; intel mac os x 10.15; rv:127.0) gecko/20100101 firefox/127.0',
+        'mozilla/5.0 (linux; android 14; pixel 8) applewebkit/537.36 (khtml, like gecko) chrome/126.0.0.0 mobile safari/537.36',
+    );
+}
+
+function citlyze_crawler_guard_denied_referrer_hosts() {
+    return array(
+        'google.com', 'bing.com', 'yahoo.com', 'duckduckgo.com', 'facebook.com', 'instagram.com',
+        'linkedin.com', 'reddit.com', 'youtube.com', 'twitter.com', 'x.com', 't.co',
+        'baidu.com', 'yandex.ru', 'yandex.com', 'tiktok.com', 'pinterest.com', 'wikipedia.org',
+    );
+}
+
+function citlyze_crawler_string_list_ok($list, $min, $max, $min_length, $max_length) {
+    if (!is_array($list) || count($list) < $min || count($list) > $max) {
         return false;
     }
-    $host = strtolower((string) wp_parse_url($referrer, PHP_URL_HOST));
+    foreach ($list as $value) {
+        if (!is_string($value) || strlen($value) < $min_length || strlen($value) > $max_length) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/** Guards for a downloaded detection list; see the note above. */
+function citlyze_crawler_lists_are_safe($feed) {
+    if (!is_array($feed) || !isset($feed['format']) || (int) $feed['format'] !== 1) {
+        return false;
+    }
+    $fields = array('crawlerTokens', 'robotsOnlyTokens', 'botExceptions', 'aiReferrerHosts', 'cloudflareIpRanges');
+    foreach ($fields as $field) {
+        if (!isset($feed[$field])) {
+            return false;
+        }
+    }
+    if (!citlyze_crawler_string_list_ok($feed['crawlerTokens'], 20, 5000, 4, 80)
+        || !citlyze_crawler_string_list_ok($feed['aiReferrerHosts'], 1, 200, 4, 253)
+        || !citlyze_crawler_string_list_ok($feed['botExceptions'], 0, 200, 3, 80)
+        || !citlyze_crawler_string_list_ok($feed['robotsOnlyTokens'], 0, 200, 3, 80)
+        || !citlyze_crawler_string_list_ok($feed['cloudflareIpRanges'], 1, 100, 9, 43)) {
+        return false;
+    }
+    $samples = citlyze_crawler_guard_browser_samples();
+    foreach ($feed['crawlerTokens'] as $token) {
+        foreach ($samples as $sample) {
+            if (strpos($sample, strtolower($token)) !== false) {
+                return false;
+            }
+        }
+    }
+    $denied = citlyze_crawler_guard_denied_referrer_hosts();
+    foreach ($feed['aiReferrerHosts'] as $host) {
+        if (!preg_match('/^[a-z0-9.-]+\.[a-z]{2,}$/', $host) || in_array($host, $denied, true)) {
+            return false;
+        }
+    }
+    foreach ($feed['cloudflareIpRanges'] as $cidr) {
+        if (!preg_match('#^[0-9a-f:.]+/\d{1,3}$#i', $cidr)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/**
+ * Detection lists in use: the signed list downloaded daily when it is present
+ * and still passes the guards, the built-in lists otherwise.
+ */
+function citlyze_crawler_lists() {
+    static $lists = null;
+    if ($lists !== null) {
+        return $lists;
+    }
+    $lists = array(
+        'crawlerTokens' => citlyze_crawler_tokens(),
+        'robotsOnlyTokens' => citlyze_crawler_robots_only_tokens(),
+        'botExceptions' => citlyze_crawler_bot_exceptions(),
+        'aiReferrerHosts' => citlyze_crawler_ai_referrer_hosts(),
+        'cloudflareIpRanges' => citlyze_crawler_cloudflare_ranges(),
+    );
+    $stored = get_option(CITLYZE_CRAWLER_LISTS_OPTION);
+    if (is_array($stored) && isset($stored['feed']) && citlyze_crawler_lists_are_safe($stored['feed'])) {
+        $feed = $stored['feed'];
+        $lists = array(
+            'crawlerTokens' => array_map('strtolower', $feed['crawlerTokens']),
+            'robotsOnlyTokens' => $feed['robotsOnlyTokens'],
+            'botExceptions' => $feed['botExceptions'],
+            'aiReferrerHosts' => $feed['aiReferrerHosts'],
+            'cloudflareIpRanges' => $feed['cloudflareIpRanges'],
+        );
+    }
+    return $lists;
+}
+
+function citlyze_crawler_is_ai_host($host) {
+    $host = preg_replace('/^www\./', '', strtolower((string) $host));
     if ($host === '') {
         return false;
     }
-    $host = preg_replace('/^www\./', '', $host);
-    foreach (citlyze_crawler_ai_referrer_hosts() as $candidate) {
+    $lists = citlyze_crawler_lists();
+    foreach ($lists['aiReferrerHosts'] as $candidate) {
         if ($host === $candidate || substr($host, -strlen('.' . $candidate)) === '.' . $candidate) {
             return true;
         }
     }
     return false;
+}
+
+function citlyze_crawler_is_ai_referrer($referrer) {
+    if ($referrer === '') {
+        return false;
+    }
+    return citlyze_crawler_is_ai_host((string) wp_parse_url($referrer, PHP_URL_HOST));
 }
 
 function citlyze_crawler_encrypt_signing_key($signing_key) {
@@ -180,7 +317,13 @@ function citlyze_crawler_stored_settings() {
     $stored = get_option(CITLYZE_CRAWLER_OPTION, array());
     return wp_parse_args(
         is_array($stored) ? $stored : array(),
-        array('endpoint' => '', 'site_key_id' => '', 'site_key_enc' => '')
+        array(
+            'endpoint' => '',
+            'site_key_id' => '',
+            'site_key_enc' => '',
+            'trusted_ip_header' => '',
+            'trusted_proxies' => '',
+        )
     );
 }
 
@@ -210,6 +353,13 @@ function citlyze_crawler_has_signing_key($settings) {
     return !empty($settings['site_key_enc']);
 }
 
+function citlyze_crawler_is_configured($settings) {
+    return !empty($settings['endpoint'])
+        && !empty($settings['site_key_id'])
+        && citlyze_crawler_has_signing_key($settings)
+        && citlyze_crawler_endpoint_is_allowed($settings['endpoint']);
+}
+
 /**
  * HTTPS is mandatory. Local HTTP may be enabled deliberately for development:
  * add_filter('citlyze_crawler_allow_insecure_endpoint', '__return_true').
@@ -229,12 +379,12 @@ function citlyze_crawler_endpoint_is_allowed($endpoint) {
 }
 
 /**
- * POST to the beacon endpoint. wp_safe_remote_post() rejects loopback hosts on
- * its own, independent of the scheme check above, so the local-development
- * opt-in must also mark the endpoint host external for the duration of this
- * one request — otherwise the documented escape hatch never delivers.
+ * HTTP to the tracker. wp_safe_remote_*() rejects loopback hosts on its own,
+ * independent of the scheme check above, so the local-development opt-in must
+ * also mark the endpoint host external for the duration of this one request —
+ * otherwise the documented escape hatch never delivers.
  */
-function citlyze_crawler_remote_post($url, $args) {
+function citlyze_crawler_remote_request($method, $url, $args) {
     $scheme = strtolower((string) wp_parse_url($url, PHP_URL_SCHEME));
     $host = strtolower((string) wp_parse_url($url, PHP_URL_HOST));
     $is_local = $host === 'localhost' || $host === '127.0.0.1' || $host === '::1';
@@ -243,56 +393,158 @@ function citlyze_crawler_remote_post($url, $args) {
         false,
         $url
     );
+    $send = static function () use ($method, $url, $args) {
+        return $method === 'GET' ? wp_safe_remote_get($url, $args) : wp_safe_remote_post($url, $args);
+    };
     if (!$allow_local) {
-        return wp_safe_remote_post($url, $args);
+        return $send();
     }
     $mark_external = static function ($external, $request_host) use ($host) {
         return strtolower((string) $request_host) === $host ? true : $external;
     };
     add_filter('http_request_host_is_external', $mark_external, 10, 2);
-    $response = wp_safe_remote_post($url, $args);
+    $response = $send();
     remove_filter('http_request_host_is_external', $mark_external, 10);
     return $response;
 }
 
+/* ------------------------------ Visitor IP ------------------------------ */
+
+function citlyze_crawler_clean_ip($value) {
+    $value = trim((string) $value);
+    if (strpos($value, '[') === 0) {
+        $value = trim($value, '[]');
+    }
+    if (stripos($value, '::ffff:') === 0 && filter_var(substr($value, 7), FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
+        $value = substr($value, 7);
+    }
+    return filter_var($value, FILTER_VALIDATE_IP) ? $value : '';
+}
+
+function citlyze_crawler_ip_in_cidr($ip, $cidr) {
+    $parts = explode('/', (string) $cidr, 2);
+    if (count($parts) !== 2 || !ctype_digit($parts[1])) {
+        return false;
+    }
+    $network = @inet_pton($parts[0]);
+    $address = @inet_pton($ip);
+    if ($network === false || $address === false || strlen($network) !== strlen($address)) {
+        return false;
+    }
+    $bits = (int) $parts[1];
+    if ($bits > strlen($network) * 8) {
+        return false;
+    }
+    $bytes = intdiv($bits, 8);
+    if ($bytes > 0 && substr($network, 0, $bytes) !== substr($address, 0, $bytes)) {
+        return false;
+    }
+    $remainder = $bits % 8;
+    if ($remainder === 0) {
+        return true;
+    }
+    $mask = (0xFF << (8 - $remainder)) & 0xFF;
+    return (ord($network[$bytes]) & $mask) === (ord($address[$bytes]) & $mask);
+}
+
+function citlyze_crawler_ip_in_any($ip, $cidrs) {
+    foreach ($cidrs as $cidr) {
+        if (citlyze_crawler_ip_in_cidr($ip, $cidr)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/** Trusted proxy CIDRs from the settings textarea, validated. */
+function citlyze_crawler_trusted_proxies($settings) {
+    $out = array();
+    $raw = isset($settings['trusted_proxies']) ? (string) $settings['trusted_proxies'] : '';
+    foreach (preg_split('/[\s,]+/', $raw) as $entry) {
+        $entry = trim($entry);
+        if ($entry === '') {
+            continue;
+        }
+        if (strpos($entry, '/') === false) {
+            $ip = citlyze_crawler_clean_ip($entry);
+            if ($ip === '') {
+                continue;
+            }
+            $entry = $ip . (strpos($ip, ':') !== false ? '/128' : '/32');
+        }
+        list($address, $bits) = explode('/', $entry, 2);
+        $max = strpos($address, ':') !== false ? 128 : 32;
+        if (citlyze_crawler_clean_ip($address) !== '' && ctype_digit($bits) && (int) $bits <= $max) {
+            $out[] = strtolower($entry);
+        }
+        if (count($out) >= 50) {
+            break;
+        }
+    }
+    return $out;
+}
+
+/**
+ * The client address crawler verification checks. The direct peer
+ * (REMOTE_ADDR) unless it is a proxy we have reason to trust:
+ *   - Cloudflare's own edge, which sets CF-Connecting-IP;
+ *   - a proxy the administrator listed, which sets the chosen header.
+ * A forwarding header from anyone else is ignored: trusting it would let any
+ * visitor claim to be a crawler's IP address.
+ */
 function citlyze_crawler_visitor_ip() {
-    if (!isset($_SERVER['REMOTE_ADDR'])) {
+    $remote = isset($_SERVER['REMOTE_ADDR'])
+        ? citlyze_crawler_clean_ip(sanitize_text_field(wp_unslash($_SERVER['REMOTE_ADDR'])))
+        : '';
+    if ($remote === '') {
         return '';
     }
-    return trim(sanitize_text_field(wp_unslash($_SERVER['REMOTE_ADDR'])));
-}
-
-function citlyze_crawler_build_request($settings, $event) {
-    $signing_key = citlyze_crawler_signing_key($settings);
-    if ($signing_key === false) {
-        return false;
+    $lists = citlyze_crawler_lists();
+    if (isset($_SERVER['HTTP_CF_CONNECTING_IP']) && citlyze_crawler_ip_in_any($remote, $lists['cloudflareIpRanges'])) {
+        $cf = citlyze_crawler_clean_ip(sanitize_text_field(wp_unslash($_SERVER['HTTP_CF_CONNECTING_IP'])));
+        if ($cf !== '') {
+            return $cf;
+        }
     }
-    $timestamp = (string) time();
-    $nonce = str_replace('-', '', wp_generate_uuid4());
-    $body = wp_json_encode($event, JSON_UNESCAPED_SLASHES);
-    if (!is_string($body) || strlen($body) > 32768) {
-        return false;
-    }
-    $payload = "2\n" . $timestamp . "\n" . $nonce . "\n" . hash('sha256', $body);
-
-    $headers = array(
-        'content-type'     => 'application/json',
-        'x-aeo-schema'     => '2',
-        'x-aeo-key-id'     => $settings['site_key_id'],
-        'x-aeo-ts'         => $timestamp,
-        'x-aeo-signature'  => hash_hmac('sha256', $payload, $signing_key),
-        'x-aeo-nonce'      => $nonce,
+    $settings = citlyze_crawler_settings();
+    $header = isset($settings['trusted_ip_header']) ? (string) $settings['trusted_ip_header'] : '';
+    $server_keys = array(
+        'x-forwarded-for' => 'HTTP_X_FORWARDED_FOR',
+        'x-real-ip' => 'HTTP_X_REAL_IP',
+        'true-client-ip' => 'HTTP_TRUE_CLIENT_IP',
+        'fastly-client-ip' => 'HTTP_FASTLY_CLIENT_IP',
     );
-    return array('headers' => $headers, 'body' => $body);
+    if ($header === '' || !isset($server_keys[$header]) || !isset($_SERVER[$server_keys[$header]])) {
+        return $remote;
+    }
+    $proxies = citlyze_crawler_trusted_proxies($settings);
+    if (!citlyze_crawler_ip_in_any($remote, $proxies)) {
+        return $remote;
+    }
+    $values = array_map('trim', explode(',', sanitize_text_field(wp_unslash($_SERVER[$server_keys[$header]]))));
+    // X-Forwarded-For grows to the right as each proxy appends its peer. Walk
+    // from the right past our own proxies; the first address we do not trust
+    // is the client. Entries left of it are client-controlled and ignored.
+    for ($index = count($values) - 1; $index >= 0; $index -= 1) {
+        $candidate = citlyze_crawler_clean_ip($values[$index]);
+        if ($candidate === '') {
+            break;
+        }
+        if (!citlyze_crawler_ip_in_any($candidate, $proxies)) {
+            return $candidate;
+        }
+    }
+    return $remote;
 }
+
+/* --------------------------- Request details ---------------------------- */
 
 function citlyze_crawler_url_without_query($url) {
     $parts = wp_parse_url($url);
     if (!is_array($parts) || empty($parts['scheme']) || empty($parts['host'])) {
         return '';
     }
-    // The beacon schema only accepts https referrers; forwarding another
-    // scheme would reject the whole event, crawler data included.
+    // The beacon only accepts https referrers.
     if (strtolower($parts['scheme']) !== 'https') {
         return '';
     }
@@ -302,6 +554,56 @@ function citlyze_crawler_url_without_query($url) {
     }
     $clean .= isset($parts['path']) && $parts['path'] !== '' ? $parts['path'] : '/';
     return esc_url_raw($clean);
+}
+
+/** Request host without the port, lowercased; '' when it looks wrong. */
+function citlyze_crawler_request_host() {
+    $host = isset($_SERVER['HTTP_HOST']) ? strtolower(sanitize_text_field(wp_unslash($_SERVER['HTTP_HOST']))) : '';
+    $host = preg_replace('/:\d+$/', '', $host);
+    return preg_match('/^[a-z0-9_.-]{1,253}$/', $host) ? rtrim($host, '.') : '';
+}
+
+/**
+ * The query-free request path, as the beacon requires it: leading slash, no
+ * query string, no fragment, bounded length.
+ *
+ * Deliberately NOT sanitize_text_field(): that helper strips percent-encoded
+ * characters, so /produit/caf%C3%A9-noir would be reported as
+ * /produit/caf-noir. It also breaks the @path component of a Web Bot Auth
+ * signature, since the crawler signed the encoded form.
+ */
+function citlyze_crawler_request_path() {
+    if (!isset($_SERVER['REQUEST_URI'])) {
+        return '/';
+    }
+    $raw = preg_replace('/[\x00-\x1f\x7f]/', '', (string) wp_unslash($_SERVER['REQUEST_URI']));
+    $cut = strcspn((string) $raw, '?#');
+    $path = substr((string) $raw, 0, $cut);
+    // Absolute-form targets ("GET http://host/x") and "OPTIONS *" have no
+    // leading slash and would fail the schema.
+    if ($path === '' || $path === false || substr($path, 0, 1) !== '/') {
+        return '/';
+    }
+    return substr($path, 0, 2048);
+}
+
+/** Raw query string for automated requests only; never for human visitors. */
+function citlyze_crawler_request_query() {
+    if (!isset($_SERVER['QUERY_STRING'])) {
+        return '';
+    }
+    $raw = preg_replace('/[\x00-\x1f\x7f]/', '', (string) wp_unslash($_SERVER['QUERY_STRING']));
+    return substr((string) $raw, 0, 2048);
+}
+
+/**
+ * Bound a header value for transport without altering the bytes that a
+ * signature covers. Control characters are removed so the value cannot break
+ * out of the JSON body or a log line.
+ */
+function citlyze_crawler_header_value($value, $limit) {
+    $clean = preg_replace('/[\x00-\x1f\x7f]/', '', (string) $value);
+    return substr((string) $clean, 0, $limit);
 }
 
 function citlyze_crawler_web_bot_auth($user_agent, $method, $path) {
@@ -339,9 +641,8 @@ function citlyze_crawler_web_bot_auth($user_agent, $method, $path) {
         }
     }
 
-    // The schema caps originalUrl at 2048 like path, so scheme + host can push
-    // a near-limit path over it. Truncating would break the signature anyway;
-    // skip Web Bot Auth and keep the beacon deliverable.
+    // originalUrl is capped at 2048 like the path; truncating would break the
+    // signature anyway, so skip Web Bot Auth and keep the event deliverable.
     $original_url = 'https://' . $host . $path;
     if (strlen($original_url) > 2048) {
         return false;
@@ -357,81 +658,131 @@ function citlyze_crawler_web_bot_auth($user_agent, $method, $path) {
     );
 }
 
-/**
- * The query-free request path, as the beacon schema requires it: leading
- * slash, no query string, no fragment, bounded length.
- *
- * Deliberately NOT sanitize_text_field(): that helper strips percent-encoded
- * characters, so /produit/caf%C3%A9-noir would be reported as
- * /produit/caf-noir. The corruption is silent, permanent, and hits non-ASCII
- * paths hardest. It also breaks the @path component of a Web Bot Auth
- * signature, since the crawler signed the encoded form.
- */
-function citlyze_crawler_request_path() {
-    if (!isset($_SERVER['REQUEST_URI'])) {
-        return '/';
-    }
-    $raw = preg_replace('/[\x00-\x1f\x7f]/', '', (string) wp_unslash($_SERVER['REQUEST_URI']));
-
-    // Split off query and fragment. A fragment never reaches the server in a
-    // well-formed request, but the schema rejects '#' outright, so a malformed
-    // request target must not take the whole beacon down with it.
-    $cut = strcspn((string) $raw, '?#');
-    $path = substr((string) $raw, 0, $cut);
-
-    // Absolute-form targets ("GET http://host/x") and "OPTIONS *" have no
-    // leading slash and would fail the schema.
-    if ($path === '' || $path === false || substr($path, 0, 1) !== '/') {
-        return '/';
-    }
-    // Bounded to the beacon schema's own limit, not lower. A 256-byte cap
-    // silently corrupted long or percent-encoded paths, and because this value
-    // is what builds originalUrl, it broke the @path component of every Web
-    // Bot Auth signature on those requests.
-    return substr($path, 0, 2048);
-}
+/* ----------------------------- Redirects -------------------------------- */
 
 /**
- * Bound a header value for transport without altering the bytes that a
- * signature covers. Control characters are removed so the value cannot break
- * out of the JSON body or a log line.
+ * The same two filters the Redirection plugin logs through. Hooked last so
+ * they see the final location and status after every other plugin had its say,
+ * and they return what they were given untouched.
  */
-function citlyze_crawler_header_value($value, $limit) {
-    $clean = preg_replace('/[\x00-\x1f\x7f]/', '', (string) $value);
-    return substr((string) $clean, 0, $limit);
+function citlyze_crawler_capture_redirect($location, $status = 302) {
+    $GLOBALS['citlyze_crawler_redirect'] = array(
+        'location' => is_string($location) ? $location : '',
+        'status' => (int) $status,
+    );
+    return $location;
+}
+add_filter('wp_redirect', 'citlyze_crawler_capture_redirect', PHP_INT_MAX, 2);
+
+function citlyze_crawler_capture_redirect_by($x_redirect_by, $status = 0, $location = '') {
+    $GLOBALS['citlyze_crawler_redirect_by'] = is_string($x_redirect_by) ? $x_redirect_by : '';
+    return $x_redirect_by;
+}
+add_filter('x_redirect_by', 'citlyze_crawler_capture_redirect_by', PHP_INT_MAX, 3);
+
+/**
+ * Where a redirect pointed: a same-site target as its path (no query), an
+ * external one as its origin only.
+ */
+function citlyze_crawler_redirect_target($location, $request_host) {
+    $location = trim(preg_replace('/[\x00-\x1f\x7f]/', '', (string) $location));
+    if ($location === '') {
+        return '';
+    }
+    if (substr($location, 0, 1) === '/' && substr($location, 0, 2) !== '//') {
+        $cut = strcspn($location, '?#');
+        return substr($location, 0, min($cut, 2048));
+    }
+    $parts = wp_parse_url($location);
+    if (!is_array($parts) || empty($parts['host']) || empty($parts['scheme'])) {
+        return '';
+    }
+    $scheme = strtolower($parts['scheme']);
+    if ($scheme !== 'http' && $scheme !== 'https') {
+        return '';
+    }
+    $host = strtolower($parts['host']);
+    $same = preg_replace('/^www\./', '', $host) === preg_replace('/^www\./', '', (string) $request_host);
+    if ($same) {
+        return isset($parts['path']) && $parts['path'] !== '' ? substr($parts['path'], 0, 2048) : '/';
+    }
+    return $scheme . '://' . $host;
 }
 
-function citlyze_crawler_maybe_report() {
+/* ----------------------------- Page cache ------------------------------- */
+
+/**
+ * A full-page cache answers requests before WordPress (and this plugin) runs,
+ * so crawler visits served from it are invisible here. Detected so the
+ * settings page and the Citlyze dashboard can say so plainly.
+ */
+function citlyze_crawler_detect_page_cache() {
+    $checks = array(
+        'wp-rocket' => defined('WP_ROCKET_VERSION'),
+        'litespeed-cache' => defined('LSCWP_V'),
+        'w3-total-cache' => defined('W3TC'),
+        'wp-super-cache' => defined('WPCACHEHOME'),
+        'wp-fastest-cache' => defined('WPFC_WP_CONTENT_BASENAME') || class_exists('WpFastestCache'),
+        'breeze' => defined('BREEZE_VERSION'),
+        'hummingbird' => defined('WPHB_VERSION'),
+        'cache-enabler' => defined('CACHE_ENABLER_VERSION'),
+        'sg-optimizer' => defined('SiteGround_Optimizer\VERSION'),
+        'comet-cache' => defined('COMET_CACHE_VERSION'),
+        'wp-engine' => defined('WPE_APIKEY') || class_exists('WpeCommon'),
+        'kinsta' => defined('KINSTAMU_VERSION'),
+        'pantheon' => defined('PANTHEON_ENVIRONMENT'),
+    );
+    foreach ($checks as $name => $present) {
+        if ($present) {
+            return $name;
+        }
+    }
+    return defined('WP_CACHE') && WP_CACHE ? 'page-cache' : '';
+}
+
+/* ------------------------------- Capture -------------------------------- */
+
+/** Requests that are not page views: never reported. */
+function citlyze_crawler_skip_request() {
+    if (defined('WP_CLI') && WP_CLI) {
+        return true;
+    }
+    if (function_exists('wp_doing_cron') && wp_doing_cron()) {
+        return true;
+    }
+    if (function_exists('wp_doing_ajax') && wp_doing_ajax()) {
+        return true;
+    }
     if (is_admin()) {
-        return;
+        return true;
     }
-    $settings = citlyze_crawler_settings();
-    if (
-        empty($settings['endpoint']) ||
-        empty($settings['site_key_id']) ||
-        !citlyze_crawler_has_signing_key($settings) ||
-        !citlyze_crawler_endpoint_is_allowed($settings['endpoint'])
-    ) {
-        return;
-    }
+    return !empty($GLOBALS['citlyze_crawler_flushing']);
+}
 
+/**
+ * The event for the current request, or null when it is neither automated
+ * traffic nor a visit from an AI answer. Runs at shutdown, after the response
+ * status is final and after any redirect or early exit.
+ */
+function citlyze_crawler_build_event() {
     $user_agent = isset($_SERVER['HTTP_USER_AGENT'])
         ? sanitize_text_field(wp_unslash($_SERVER['HTTP_USER_AGENT']))
         : '';
     if ($user_agent === '') {
-        return;
+        return null;
     }
+    $lists = citlyze_crawler_lists();
     $lower_user_agent = strtolower($user_agent);
     // robots.txt-only controls have no live fetcher, so a request carrying one
     // is not that crawler visiting. Checked before the token loop because
     // "applebot-extended" contains "applebot".
-    foreach (citlyze_crawler_robots_only_tokens() as $robots_only) {
+    foreach ($lists['robotsOnlyTokens'] as $robots_only) {
         if (strpos($lower_user_agent, $robots_only) !== false) {
-            return;
+            return null;
         }
     }
     $is_crawler = false;
-    foreach (citlyze_crawler_tokens() as $token) {
+    foreach ($lists['crawlerTokens'] as $token) {
         if (strpos($lower_user_agent, $token) !== false) {
             $is_crawler = true;
             break;
@@ -439,15 +790,12 @@ function citlyze_crawler_maybe_report() {
     }
     // No fixed list can name every automated client, so fall back to a few
     // generic substrings to catch the long tail. Matched with strpos rather
-    // than a regular expression, so per-request cost stays flat and there is
-    // no backtracking to worry about on a shared host.
-    //
-    // Ordinary products whose names contain one of those substrings are
-    // excluded first. Without that, every page view from a CUBOT phone or the
-    // fuboTV app would be reported as a bot.
+    // than a regular expression, so per-request cost stays flat. Ordinary
+    // products whose names contain one of those substrings are excluded first
+    // (a CUBOT phone, the fuboTV app).
     if (!$is_crawler) {
         $is_exception = false;
-        foreach (citlyze_crawler_bot_exceptions() as $term) {
+        foreach ($lists['botExceptions'] as $term) {
             if (strpos($lower_user_agent, $term) !== false) {
                 $is_exception = true;
                 break;
@@ -472,73 +820,467 @@ function citlyze_crawler_maybe_report() {
     $utm_source = isset($_GET['utm_source'])
         ? strtolower(substr(sanitize_text_field(wp_unslash($_GET['utm_source'])), 0, 100))
         : '';
-    $utm_is_ai = $utm_source !== '' && in_array($utm_source, citlyze_crawler_ai_referrer_hosts(), true);
+    $utm_is_ai = $utm_source !== '' && in_array($utm_source, $lists['aiReferrerHosts'], true);
     $is_ai_referral = !$is_crawler && (citlyze_crawler_is_ai_referrer($referrer) || $utm_is_ai);
     $path = citlyze_crawler_request_path();
     $method = isset($_SERVER['REQUEST_METHOD'])
         ? strtoupper(substr(sanitize_text_field(wp_unslash($_SERVER['REQUEST_METHOD'])), 0, 16))
         : 'GET';
+    if (!preg_match('/^[A-Z]{1,16}$/', $method)) {
+        $method = 'GET';
+    }
     // Raw, NOT the sanitized copy: this value goes into the signature base,
     // and sanitize_text_field() strips percent-encoding and collapses runs of
-    // whitespace, which silently breaks verification. The sanitized $user_agent
-    // is still what detection and the reported userAgent field use.
+    // whitespace, which silently breaks verification.
     $raw_user_agent = isset($_SERVER['HTTP_USER_AGENT'])
         ? (string) wp_unslash($_SERVER['HTTP_USER_AGENT'])
         : '';
     $web_bot_auth = citlyze_crawler_web_bot_auth($raw_user_agent, $method, $path);
     if (!$is_crawler && !$is_ai_referral && $web_bot_auth === false) {
-        return;
+        return null;
     }
+
+    $code = function_exists('http_response_code') ? http_response_code() : false;
+    $status = is_int($code) && $code >= 100 && $code <= 599 ? (string) $code : 'unknown';
+    $host = citlyze_crawler_request_host();
     $event = array(
+        // Milliseconds as a float: a 32-bit PHP int cannot hold them.
+        'occurredAt' => floor(microtime(true) * 1000),
+        'host' => $host,
         'userAgent' => substr($user_agent, 0, 1024),
         'path' => substr($path, 0, 2048),
         'visitorIp' => substr(citlyze_crawler_visitor_ip(), 0, 64),
         'referrer' => $is_ai_referral ? substr($referrer, 0, 2048) : '',
-        // template_redirect priority 1 runs before canonical redirects and
-        // template rendering, so only the 404 verdict is known here. Claiming
-        // '200' would file real 301/500 responses under 2xx and skew the
-        // status breakdown, so report 'unknown' instead.
-        'status' => function_exists('is_404') && is_404() ? '404' : 'unknown',
+        'status' => $status,
         'method' => $method,
-        // Ingest-source label: the dashboard separates plugin-reported hits
-        // from other collectors. Optional field; schema stays "2".
-        'source' => 'wordpress',
     );
+    $query = citlyze_crawler_request_query();
+    if (($is_crawler || $web_bot_auth !== false) && $query !== '') {
+        $event['query'] = $query;
+    }
     if ($is_ai_referral && $utm_is_ai) {
         $event['utmSource'] = $utm_source;
+    }
+    if ($status[0] === '3' && !empty($GLOBALS['citlyze_crawler_redirect']['location'])) {
+        $target = citlyze_crawler_redirect_target($GLOBALS['citlyze_crawler_redirect']['location'], $host);
+        if ($target !== '') {
+            $event['redirectTarget'] = $target;
+        }
+        $by = isset($GLOBALS['citlyze_crawler_redirect_by'])
+            ? strtolower(trim((string) $GLOBALS['citlyze_crawler_redirect_by']))
+            : '';
+        if ($by !== '' && preg_match('/^[a-z0-9 ._-]{1,50}$/', $by)) {
+            $event['redirectBy'] = $by;
+        }
     }
     if ($web_bot_auth !== false) {
         $event['webBotAuth'] = $web_bot_auth;
     }
-    $signed_request = citlyze_crawler_build_request(
-        $settings,
-        $event
-    );
-    if ($signed_request === false) {
+    return $event;
+}
+
+function citlyze_crawler_on_shutdown() {
+    static $done = false;
+    if ($done) {
         return;
     }
+    $done = true;
+    if (citlyze_crawler_skip_request()) {
+        return;
+    }
+    $settings = citlyze_crawler_settings();
+    if (!citlyze_crawler_is_configured($settings)) {
+        return;
+    }
+    $event = citlyze_crawler_build_event();
+    if ($event === null) {
+        return;
+    }
+    if (citlyze_crawler_enqueue($event)) {
+        citlyze_crawler_maybe_flush_now(isset($event['webBotAuth']));
+    }
+}
+// Late on shutdown: after WordPress flushed its output buffers (priority 1),
+// with the final status code set. The only work done here for the visitor's
+// request is one local insert; delivery happens after the response.
+add_action('shutdown', 'citlyze_crawler_on_shutdown', 1000);
 
-    citlyze_crawler_remote_post(rtrim($settings['endpoint'], '/') . '/api/track', array(
-        'blocking' => false,
-        'timeout' => 1,
-        'sslverify' => true,
-        'headers' => $signed_request['headers'],
-        'body' => $signed_request['body'],
+/* -------------------------------- Queue --------------------------------- */
+
+function citlyze_crawler_queue_table() {
+    global $wpdb;
+    return $wpdb->prefix . 'citlyze_crawler_queue';
+}
+
+function citlyze_crawler_install_table() {
+    global $wpdb;
+    require_once ABSPATH . 'wp-admin/includes/upgrade.php';
+    $table = citlyze_crawler_queue_table();
+    $charset_collate = $wpdb->get_charset_collate();
+    dbDelta("CREATE TABLE {$table} (
+  id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  created_at int(10) unsigned NOT NULL,
+  payload longtext NOT NULL,
+  batch_nonce varchar(64) NOT NULL DEFAULT '',
+  attempts tinyint(3) unsigned NOT NULL DEFAULT 0,
+  next_attempt_at int(10) unsigned NOT NULL DEFAULT 0,
+  PRIMARY KEY  (id),
+  KEY batch_nonce (batch_nonce),
+  KEY created_at (created_at)
+) {$charset_collate};");
+    // Autoloaded: it is read on every queued event, and it is tiny.
+    update_option(CITLYZE_CRAWLER_DB_VERSION_OPTION, CITLYZE_CRAWLER_DB_VERSION, true);
+}
+
+/** Creates the queue table on first use for this site (multisite: per site). */
+function citlyze_crawler_ensure_table() {
+    if (get_option(CITLYZE_CRAWLER_DB_VERSION_OPTION) === CITLYZE_CRAWLER_DB_VERSION) {
+        return true;
+    }
+    citlyze_crawler_install_table();
+    return get_option(CITLYZE_CRAWLER_DB_VERSION_OPTION) === CITLYZE_CRAWLER_DB_VERSION;
+}
+
+function citlyze_crawler_state() {
+    $state = get_option(CITLYZE_CRAWLER_STATE_OPTION, array());
+    return wp_parse_args(is_array($state) ? $state : array(), array(
+        'last_attempt_at' => 0,
+        'last_success_at' => 0,
+        'last_error' => '',
+        'dropped' => 0,
     ));
 }
-add_action('template_redirect', 'citlyze_crawler_maybe_report', 1);
+
+function citlyze_crawler_update_state($changes) {
+    update_option(CITLYZE_CRAWLER_STATE_OPTION, array_merge(citlyze_crawler_state(), $changes), false);
+}
+
+function citlyze_crawler_note_dropped($count) {
+    if ($count > 0) {
+        $state = citlyze_crawler_state();
+        citlyze_crawler_update_state(array('dropped' => (int) $state['dropped'] + (int) $count));
+    }
+}
+
+function citlyze_crawler_enqueue($event) {
+    global $wpdb;
+    if (!citlyze_crawler_ensure_table()) {
+        return false;
+    }
+    $payload = wp_json_encode($event, JSON_UNESCAPED_SLASHES);
+    if (!is_string($payload) || strlen($payload) > 60000) {
+        return false;
+    }
+    $table = citlyze_crawler_queue_table();
+    // Bounded: when delivery is failing, keep the newest events.
+    $count = (int) $wpdb->get_var("SELECT COUNT(*) FROM {$table}"); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+    if ($count >= CITLYZE_CRAWLER_QUEUE_CAP) {
+        $excess = $count - CITLYZE_CRAWLER_QUEUE_CAP + 1;
+        $wpdb->query($wpdb->prepare("DELETE FROM {$table} WHERE batch_nonce = '' ORDER BY id ASC LIMIT %d", $excess)); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+        citlyze_crawler_note_dropped($excess);
+    }
+    return (bool) $wpdb->insert(
+        $table,
+        array('created_at' => time(), 'payload' => $payload, 'next_attempt_at' => 0),
+        array('%d', '%s', '%d')
+    );
+}
+
+/**
+ * Deliver right away when PHP can finish the visitor's response first
+ * (PHP-FPM and LiteSpeed can): the crawler has its page, and one worker then
+ * sends the queue. Signed-agent events always try at once, because their
+ * signatures expire within minutes. Elsewhere the scheduled task delivers.
+ */
+function citlyze_crawler_maybe_flush_now($urgent) {
+    $can_finish = function_exists('fastcgi_finish_request') || function_exists('litespeed_finish_request');
+    if (!$can_finish) {
+        return;
+    }
+    $state = citlyze_crawler_state();
+    if (!$urgent && time() - (int) $state['last_attempt_at'] < 10) {
+        return;
+    }
+    if (function_exists('fastcgi_finish_request')) {
+        fastcgi_finish_request();
+    } else {
+        litespeed_finish_request();
+    }
+    citlyze_crawler_flush_queue();
+}
+
+function citlyze_crawler_lock_name() {
+    global $wpdb;
+    return substr('citlyze_flush_' . md5($wpdb->prefix), 0, 64);
+}
+
+/** One delivery at a time per site, across all PHP workers. */
+function citlyze_crawler_acquire_lock() {
+    global $wpdb;
+    $got = $wpdb->get_var($wpdb->prepare('SELECT GET_LOCK(%s, 0)', citlyze_crawler_lock_name()));
+    if ($got !== null) {
+        return (string) $got === '1';
+    }
+    // No named locks (unusual database proxies): fall back to a transient.
+    if (get_transient('citlyze_crawler_flush_lock')) {
+        return false;
+    }
+    set_transient('citlyze_crawler_flush_lock', 1, 60);
+    return true;
+}
+
+function citlyze_crawler_release_lock() {
+    global $wpdb;
+    $released = $wpdb->get_var($wpdb->prepare('SELECT RELEASE_LOCK(%s)', citlyze_crawler_lock_name()));
+    if ($released === null) {
+        delete_transient('citlyze_crawler_flush_lock');
+    }
+}
+
+function citlyze_crawler_build_request($settings, $body) {
+    $signing_key = citlyze_crawler_signing_key($settings);
+    if ($signing_key === false || !is_string($body) || strlen($body) > 250000) {
+        return false;
+    }
+    return citlyze_crawler_signed_headers($settings, $signing_key, $body, str_replace('-', '', wp_generate_uuid4()));
+}
+
+function citlyze_crawler_signed_headers($settings, $signing_key, $body, $nonce) {
+    $timestamp = (string) time();
+    $payload = CITLYZE_CRAWLER_SCHEMA . "\n" . $timestamp . "\n" . $nonce . "\n" . hash('sha256', $body);
+    return array(
+        'headers' => array(
+            'content-type' => 'application/json',
+            'x-aeo-schema' => CITLYZE_CRAWLER_SCHEMA,
+            'x-aeo-key-id' => $settings['site_key_id'],
+            'x-aeo-ts' => $timestamp,
+            'x-aeo-signature' => hash_hmac('sha256', $payload, $signing_key),
+            'x-aeo-nonce' => $nonce,
+        ),
+        'body' => $body,
+    );
+}
+
+/** The next batch to send: a pending retry first, else fresh events. */
+function citlyze_crawler_next_batch() {
+    global $wpdb;
+    $table = citlyze_crawler_queue_table();
+    $now = time();
+    $retry = $wpdb->get_var($wpdb->prepare("SELECT batch_nonce FROM {$table} WHERE batch_nonce <> '' AND next_attempt_at <= %d ORDER BY id ASC LIMIT 1", $now)); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+    if (is_string($retry) && $retry !== '') {
+        $rows = $wpdb->get_results($wpdb->prepare("SELECT id, payload, attempts FROM {$table} WHERE batch_nonce = %s ORDER BY id ASC", $retry), ARRAY_A); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+        return array('nonce' => $retry, 'rows' => is_array($rows) ? $rows : array());
+    }
+    $rows = $wpdb->get_results($wpdb->prepare("SELECT id, payload, attempts FROM {$table} WHERE batch_nonce = '' ORDER BY id ASC LIMIT %d", CITLYZE_CRAWLER_BATCH_EVENTS), ARRAY_A); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+    if (!is_array($rows) || count($rows) === 0) {
+        return null;
+    }
+    $picked = array();
+    $bytes = 0;
+    foreach ($rows as $row) {
+        $size = strlen($row['payload']);
+        if (count($picked) > 0 && $bytes + $size > CITLYZE_CRAWLER_BATCH_BYTES) {
+            break;
+        }
+        $picked[] = $row;
+        $bytes += $size;
+    }
+    // The batch is fixed from here on: a retry resends exactly these events
+    // under the same nonce, so the tracker can recognize one it already took.
+    $nonce = str_replace('-', '', wp_generate_uuid4());
+    $ids = implode(',', array_map('intval', wp_list_pluck($picked, 'id')));
+    $wpdb->query($wpdb->prepare("UPDATE {$table} SET batch_nonce = %s WHERE batch_nonce = '' AND id IN ({$ids})", $nonce)); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+    return array('nonce' => $nonce, 'rows' => $picked);
+}
+
+function citlyze_crawler_delete_batch($nonce) {
+    global $wpdb;
+    $table = citlyze_crawler_queue_table();
+    $wpdb->query($wpdb->prepare("DELETE FROM {$table} WHERE batch_nonce = %s", $nonce)); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+}
+
+function citlyze_crawler_postpone_batch($nonce, $seconds) {
+    global $wpdb;
+    $table = citlyze_crawler_queue_table();
+    $wpdb->query($wpdb->prepare("UPDATE {$table} SET attempts = LEAST(attempts + 1, 255), next_attempt_at = %d WHERE batch_nonce = %s", time() + (int) $seconds, $nonce)); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+}
+
+/** Events past their delivery window or attempt budget are dropped. */
+function citlyze_crawler_expire_queue() {
+    global $wpdb;
+    $table = citlyze_crawler_queue_table();
+    $deleted = $wpdb->query($wpdb->prepare("DELETE FROM {$table} WHERE created_at < %d OR attempts >= %d", time() - CITLYZE_CRAWLER_MAX_AGE_SECONDS, CITLYZE_CRAWLER_MAX_ATTEMPTS)); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+    citlyze_crawler_note_dropped((int) $deleted);
+}
+
+/**
+ * Sends queued events in signed batches until the queue is empty or about 20
+ * seconds have passed. A batch the tracker accepted (or recognized as already
+ * received) is deleted; a refused one waits and is retried with the same
+ * nonce; one the tracker says is malformed is dropped, since resending it can
+ * never succeed.
+ */
+function citlyze_crawler_flush_queue() {
+    $settings = citlyze_crawler_settings();
+    if (!citlyze_crawler_is_configured($settings) || !citlyze_crawler_ensure_table()) {
+        return;
+    }
+    $signing_key = citlyze_crawler_signing_key($settings);
+    if ($signing_key === false || !citlyze_crawler_acquire_lock()) {
+        return;
+    }
+    $GLOBALS['citlyze_crawler_flushing'] = true;
+    try {
+        citlyze_crawler_expire_queue();
+        citlyze_crawler_update_state(array('last_attempt_at' => time()));
+        $started = microtime(true);
+        $page_cache = citlyze_crawler_detect_page_cache();
+        for ($round = 0; $round < 20 && microtime(true) - $started < 20; $round += 1) {
+            $batch = citlyze_crawler_next_batch();
+            if ($batch === null || count($batch['rows']) === 0) {
+                break;
+            }
+            $events = array();
+            foreach ($batch['rows'] as $row) {
+                $decoded = json_decode($row['payload'], true);
+                if (is_array($decoded)) {
+                    $events[] = $decoded;
+                }
+            }
+            if (count($events) === 0) {
+                citlyze_crawler_delete_batch($batch['nonce']);
+                continue;
+            }
+            $envelope = array(
+                'collector' => 'wordpress/' . CITLYZE_CRAWLER_VERSION,
+                'events' => $events,
+            );
+            if ($page_cache !== '') {
+                $envelope['env'] = array('pageCache' => $page_cache);
+            }
+            $body = wp_json_encode($envelope, JSON_UNESCAPED_SLASHES);
+            $signed = is_string($body)
+                ? citlyze_crawler_signed_headers($settings, $signing_key, $body, $batch['nonce'])
+                : false;
+            if ($signed === false) {
+                citlyze_crawler_delete_batch($batch['nonce']);
+                citlyze_crawler_note_dropped(count($batch['rows']));
+                continue;
+            }
+            $response = citlyze_crawler_remote_request('POST', rtrim($settings['endpoint'], '/') . '/api/track', array(
+                'blocking' => true,
+                'timeout' => 10,
+                'sslverify' => true,
+                'headers' => $signed['headers'],
+                'body' => $signed['body'],
+            ));
+            if (is_wp_error($response)) {
+                citlyze_crawler_postpone_batch($batch['nonce'], min(60 * (1 << min((int) $batch['rows'][0]['attempts'], 6)), 3600));
+                citlyze_crawler_update_state(array('last_error' => 'unreachable'));
+                break;
+            }
+            $code = (int) wp_remote_retrieve_response_code($response);
+            if ($code >= 200 && $code < 300) {
+                citlyze_crawler_delete_batch($batch['nonce']);
+                citlyze_crawler_update_state(array('last_success_at' => time(), 'last_error' => ''));
+                continue;
+            }
+            if ($code === 429) {
+                $retry_after = (int) wp_remote_retrieve_header($response, 'retry-after');
+                citlyze_crawler_postpone_batch($batch['nonce'], max(5, min($retry_after > 0 ? $retry_after : 60, 300)));
+                citlyze_crawler_update_state(array('last_error' => 'rate_limited'));
+                break;
+            }
+            if ($code === 400 || $code === 413) {
+                citlyze_crawler_delete_batch($batch['nonce']);
+                citlyze_crawler_note_dropped(count($batch['rows']));
+                citlyze_crawler_update_state(array('last_error' => 'rejected_batch'));
+                continue;
+            }
+            citlyze_crawler_postpone_batch($batch['nonce'], min(60 * (1 << min((int) $batch['rows'][0]['attempts'], 6)), 3600));
+            citlyze_crawler_update_state(array('last_error' => $code === 401 || $code === 403 ? 'rejected_key' : 'server_error'));
+            break;
+        }
+    } finally {
+        $GLOBALS['citlyze_crawler_flushing'] = false;
+        citlyze_crawler_release_lock();
+    }
+}
+add_action(CITLYZE_CRAWLER_FLUSH_HOOK, 'citlyze_crawler_flush_queue');
+
+function citlyze_crawler_cron_schedules($schedules) {
+    $schedules['citlyze_crawler_minute'] = array(
+        'interval' => 60,
+        'display' => __('Every minute (AI Crawler Tracker)', 'citlyze-ai-crawler-tracker'),
+    );
+    return $schedules;
+}
+add_filter('cron_schedules', 'citlyze_crawler_cron_schedules');
+
+function citlyze_crawler_schedule_events() {
+    if (!wp_next_scheduled(CITLYZE_CRAWLER_FLUSH_HOOK)) {
+        wp_schedule_event(time() + 60, 'citlyze_crawler_minute', CITLYZE_CRAWLER_FLUSH_HOOK);
+    }
+    if (!wp_next_scheduled(CITLYZE_CRAWLER_LISTS_HOOK)) {
+        wp_schedule_event(time() + 300, 'daily', CITLYZE_CRAWLER_LISTS_HOOK);
+    }
+}
+add_action('init', 'citlyze_crawler_schedule_events');
+
+/* --------------------------- Detection lists ---------------------------- */
+
+/**
+ * Daily: download the signed detection list and keep it only if its
+ * signature, made with this site's own key, verifies and every guard passes.
+ */
+function citlyze_crawler_refresh_lists() {
+    $settings = citlyze_crawler_settings();
+    if (!citlyze_crawler_is_configured($settings)) {
+        return;
+    }
+    $signing_key = citlyze_crawler_signing_key($settings);
+    if ($signing_key === false) {
+        return;
+    }
+    $response = citlyze_crawler_remote_request('GET', rtrim($settings['endpoint'], '/') . '/api/track/registry', array(
+        'timeout' => 10,
+        'sslverify' => true,
+        'limit_response_size' => 512 * 1024,
+        'headers' => array('x-aeo-key-id' => $settings['site_key_id']),
+    ));
+    if (is_wp_error($response) || (int) wp_remote_retrieve_response_code($response) !== 200) {
+        return;
+    }
+    $body = (string) wp_remote_retrieve_body($response);
+    $signature = (string) wp_remote_retrieve_header($response, 'x-aeo-registry-signature');
+    $expected = hash_hmac('sha256', "citlyze-registry-1\n" . hash('sha256', $body), $signing_key);
+    if ($signature === '' || !hash_equals($expected, strtolower($signature))) {
+        return;
+    }
+    $feed = json_decode($body, true);
+    if (!citlyze_crawler_lists_are_safe($feed)) {
+        return;
+    }
+    // Autoloaded (about 10 KB, rewritten once a day): detection reads it on
+    // every front-end request, and a separate query per visit would cost more.
+    update_option(CITLYZE_CRAWLER_LISTS_OPTION, array('feed' => $feed, 'fetched_at' => time()), true);
+}
+add_action(CITLYZE_CRAWLER_LISTS_HOOK, 'citlyze_crawler_refresh_lists');
+
+/* -------------------------- Activation, admin --------------------------- */
 
 /**
  * Remove the settings left behind by this plugin's predecessor, which shipped
- * no uninstall.php of its own. Those settings target a retired protocol
- * version, so nothing functional can still depend on them; clearing them on
- * activation keeps stale credential material from lingering in the database.
+ * no uninstall.php of its own, create the queue table, and schedule delivery.
  *
  * $network_wide is passed by register_activation_hook. On a network activation
- * the old settings exist on every subsite, so page through all of them exactly
- * as uninstall.php does — a single-site delete_option() would leave every
- * subsite past the first untouched.
+ * page through every subsite exactly as uninstall.php does.
  */
+function citlyze_crawler_activate_site() {
+    delete_option('aeo_crawler_tracker_settings');
+    citlyze_crawler_install_table();
+}
+
 function citlyze_crawler_activate($network_wide = false) {
     if ($network_wide && is_multisite() && function_exists('get_sites')) {
         $citlyze_crawler_offset = 0;
@@ -551,16 +1293,23 @@ function citlyze_crawler_activate($network_wide = false) {
             ));
             foreach ($citlyze_crawler_site_ids as $citlyze_crawler_site_id) {
                 switch_to_blog((int) $citlyze_crawler_site_id);
-                delete_option('aeo_crawler_tracker_settings');
+                citlyze_crawler_activate_site();
                 restore_current_blog();
             }
             $citlyze_crawler_offset += $citlyze_crawler_batch;
         } while (count($citlyze_crawler_site_ids) === $citlyze_crawler_batch);
         return;
     }
-    delete_option('aeo_crawler_tracker_settings');
+    citlyze_crawler_activate_site();
 }
 register_activation_hook(__FILE__, 'citlyze_crawler_activate');
+
+/** Stop scheduled work; queued events stay until reactivation or uninstall. */
+function citlyze_crawler_deactivate() {
+    wp_clear_scheduled_hook(CITLYZE_CRAWLER_FLUSH_HOOK);
+    wp_clear_scheduled_hook(CITLYZE_CRAWLER_LISTS_HOOK);
+}
+register_deactivation_hook(__FILE__, 'citlyze_crawler_deactivate');
 
 function citlyze_crawler_register_settings() {
     register_setting(
@@ -607,12 +1356,24 @@ function citlyze_crawler_sanitize($input) {
             ? $input['site_key_enc']
             : $previous['site_key_enc'];
 
+    $allowed_headers = array('', 'x-forwarded-for', 'x-real-ip', 'true-client-ip', 'fastly-client-ip');
+    $header = isset($input['trusted_ip_header']) ? sanitize_key($input['trusted_ip_header']) : $previous['trusted_ip_header'];
+    if (!in_array($header, $allowed_headers, true)) {
+        $header = '';
+    }
+    $proxies_raw = isset($input['trusted_proxies'])
+        ? sanitize_textarea_field((string) $input['trusted_proxies'])
+        : $previous['trusted_proxies'];
+    $proxies = implode("\n", citlyze_crawler_trusted_proxies(array('trusted_proxies' => $proxies_raw)));
+
     $sanitized = array(
         'endpoint' => $endpoint,
         'site_key_id' => isset($input['site_key_id'])
             ? sanitize_text_field(trim($input['site_key_id']))
             : $previous['site_key_id'],
         'site_key_enc' => $carried_enc,
+        'trusted_ip_header' => $header,
+        'trusted_proxies' => $proxies,
     );
 
     if (defined('CITLYZE_CRAWLER_SIGNING_KEY')) {
@@ -664,7 +1425,7 @@ function citlyze_crawler_privacy_policy_content() {
         return;
     }
     $content = '<p>' . esc_html__(
-        'When a known AI crawler or signed agent visits the site, or a visitor arrives from a known AI answer engine, this plugin sends the visitor IP address, user agent, requested path, bounded HTTP signature metadata when present, and, for AI referrals, the referrer URL without its query string to the Citlyze endpoint configured by the site administrator. Citlyze uses IP addresses and signature metadata transiently to verify identity and stores aggregate counts; raw referrer URLs and signature material are not stored. See the Citlyze privacy policy for details.',
+        'When a known AI crawler or signed agent visits the site, or a visitor arrives from a known AI answer engine, this plugin records the visitor IP address, user agent, requested path, response status, bounded HTTP signature metadata when present, and, for AI referrals, the referrer URL without its query string. For automated visits it also records the query string and, for redirects, where the redirect pointed. These records wait in the site database for at most one day until they are sent to the Citlyze endpoint configured by the site administrator. Citlyze uses IP addresses and signature metadata transiently to verify identity and stores aggregate counts. On plans that include the crawl log, Citlyze also keeps a per-request record of verified crawler and signed agent visits (time, path, sanitized query string, status and redirect target, never an IP address or user agent) for up to 30 days. Raw referrer URLs and signature material are not stored. See the Citlyze privacy policy for details.',
         'citlyze-ai-crawler-tracker'
     ) . '</p>';
     wp_add_privacy_policy_content(
@@ -705,20 +1466,23 @@ function citlyze_crawler_test_event() {
         !empty($settings['site_key_id']) &&
         citlyze_crawler_endpoint_is_allowed($settings['endpoint'])
     ) {
-        $signed_request = citlyze_crawler_build_request(
-            $settings,
-            array(
+        $body = wp_json_encode(array(
+            'collector' => 'wordpress/' . CITLYZE_CRAWLER_VERSION,
+            'test' => true,
+            'events' => array(array(
+                'occurredAt' => floor(microtime(true) * 1000),
+                'host' => citlyze_crawler_request_host(),
                 'userAgent' => 'citlyze-connection-test/' . CITLYZE_CRAWLER_VERSION,
                 'path' => '/citlyze-test',
                 'visitorIp' => citlyze_crawler_visitor_ip(),
                 'referrer' => '',
                 'status' => '200',
                 'method' => 'POST',
-                'test' => true,
-            )
-        );
+            )),
+        ), JSON_UNESCAPED_SLASHES);
+        $signed_request = citlyze_crawler_build_request($settings, $body);
         if ($signed_request !== false) {
-            $response = citlyze_crawler_remote_post(rtrim($settings['endpoint'], '/') . '/api/track', array(
+            $response = citlyze_crawler_remote_request('POST', rtrim($settings['endpoint'], '/') . '/api/track', array(
                 'blocking' => true,
                 'timeout' => 8,
                 'sslverify' => true,
@@ -767,6 +1531,15 @@ function citlyze_crawler_test_status_notice() {
     }
 }
 
+function citlyze_crawler_queue_size() {
+    global $wpdb;
+    if (get_option(CITLYZE_CRAWLER_DB_VERSION_OPTION) !== CITLYZE_CRAWLER_DB_VERSION) {
+        return 0;
+    }
+    $table = citlyze_crawler_queue_table();
+    return (int) $wpdb->get_var("SELECT COUNT(*) FROM {$table}"); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+}
+
 function citlyze_crawler_settings_page() {
     if (!current_user_can('manage_options')) {
         return;
@@ -778,12 +1551,31 @@ function citlyze_crawler_settings_page() {
     $secret_placeholder = $secret_is_set
         ? __('•••• saved', 'citlyze-ai-crawler-tracker')
         : __('ctk_…', 'citlyze-ai-crawler-tracker');
+    $page_cache = citlyze_crawler_detect_page_cache();
+    $state = citlyze_crawler_state();
+    $pending = citlyze_crawler_queue_size();
+    $errors = array(
+        'unreachable' => __('the tracker could not be reached', 'citlyze-ai-crawler-tracker'),
+        'rate_limited' => __('the tracker asked to slow down; events are retried', 'citlyze-ai-crawler-tracker'),
+        'rejected_key' => __('the tracker rejected the key ID or signing secret', 'citlyze-ai-crawler-tracker'),
+        'rejected_batch' => __('the tracker refused a batch as malformed', 'citlyze-ai-crawler-tracker'),
+        'server_error' => __('the tracker returned an error; events are retried', 'citlyze-ai-crawler-tracker'),
+    );
     ?>
     <div class="wrap">
         <h1><?php echo esc_html__('AI Crawler Tracker by Citlyze', 'citlyze-ai-crawler-tracker'); ?></h1>
         <?php settings_errors(CITLYZE_CRAWLER_OPTION); ?>
         <p><?php echo esc_html__('Paste the tracker URL, key ID, and signing secret from Citlyze → AI Crawlers → Install tracking.', 'citlyze-ai-crawler-tracker'); ?></p>
-        <p><?php echo esc_html__('Full-page caches and CDNs can serve crawler requests without running WordPress, causing undercounting. For heavily cached sites, use the Citlyze Cloudflare Worker.', 'citlyze-ai-crawler-tracker'); ?></p>
+        <?php if ($page_cache !== '') : ?>
+            <div class="notice notice-warning inline"><p><?php
+                echo esc_html(sprintf(
+                    /* translators: %s: name of the detected page cache, for example wp-rocket. */
+                    __('A full-page cache is active (%s). Pages it serves never run WordPress, so crawler visits to them are not counted here. To count them too, add the Citlyze Cloudflare Worker or upload your server logs in Citlyze.', 'citlyze-ai-crawler-tracker'),
+                    $page_cache
+                ));
+            ?></p></div>
+        <?php endif; ?>
+        <p><?php echo esc_html__('This plugin sees requests that reach WordPress. Redirects done by your web server or CDN, requests your firewall blocks before WordPress loads, and pages served from a full-page cache are not visible to it; the Citlyze Cloudflare Worker or a log upload covers those.', 'citlyze-ai-crawler-tracker'); ?></p>
         <form method="post" action="options.php">
             <?php settings_fields('citlyze_crawler_group'); ?>
             <table class="form-table" role="presentation">
@@ -807,9 +1599,52 @@ function citlyze_crawler_settings_page() {
                     </td>
                 </tr>
             </table>
+            <h2><?php echo esc_html__('Visitor IP behind a proxy', 'citlyze-ai-crawler-tracker'); ?></h2>
+            <p><?php echo esc_html__('Citlyze confirms a crawler by its IP address. Behind Cloudflare this works automatically. Behind another proxy or load balancer, name the header it sets and list its addresses; the header is ignored for requests from anywhere else.', 'citlyze-ai-crawler-tracker'); ?></p>
+            <table class="form-table" role="presentation">
+                <tr>
+                    <th scope="row"><label for="citlyze_crawler_trusted_ip_header"><?php echo esc_html__('Client IP header', 'citlyze-ai-crawler-tracker'); ?></label></th>
+                    <td>
+                        <select name="<?php echo esc_attr(CITLYZE_CRAWLER_OPTION); ?>[trusted_ip_header]" id="citlyze_crawler_trusted_ip_header">
+                            <?php foreach (array('' => __('None (use the connecting address)', 'citlyze-ai-crawler-tracker'), 'x-forwarded-for' => 'X-Forwarded-For', 'x-real-ip' => 'X-Real-IP', 'true-client-ip' => 'True-Client-IP', 'fastly-client-ip' => 'Fastly-Client-IP') as $value => $label) : ?>
+                                <option value="<?php echo esc_attr($value); ?>" <?php selected($settings['trusted_ip_header'], $value); ?>><?php echo esc_html($label); ?></option>
+                            <?php endforeach; ?>
+                        </select>
+                    </td>
+                </tr>
+                <tr>
+                    <th scope="row"><label for="citlyze_crawler_trusted_proxies"><?php echo esc_html__('Trusted proxy addresses', 'citlyze-ai-crawler-tracker'); ?></label></th>
+                    <td>
+                        <textarea name="<?php echo esc_attr(CITLYZE_CRAWLER_OPTION); ?>[trusted_proxies]" id="citlyze_crawler_trusted_proxies" rows="3" class="large-text code" placeholder="10.0.0.0/8"><?php echo esc_textarea($settings['trusted_proxies']); ?></textarea>
+                        <p class="description"><?php echo esc_html__('One IP address or CIDR range per line, up to 50.', 'citlyze-ai-crawler-tracker'); ?></p>
+                    </td>
+                </tr>
+            </table>
             <?php submit_button(); ?>
         </form>
         <hr />
+        <h2><?php echo esc_html__('Delivery', 'citlyze-ai-crawler-tracker'); ?></h2>
+        <p><?php
+            echo esc_html(sprintf(
+                /* translators: %d: number of events waiting to be sent. */
+                _n('%d event waiting to be sent.', '%d events waiting to be sent.', $pending, 'citlyze-ai-crawler-tracker'),
+                $pending
+            ));
+            if ((int) $state['last_success_at'] > 0) {
+                echo ' ' . esc_html(sprintf(
+                    /* translators: %s: how long ago, for example "5 mins". */
+                    __('Last delivered %s ago.', 'citlyze-ai-crawler-tracker'),
+                    human_time_diff((int) $state['last_success_at'])
+                ));
+            }
+            if ($state['last_error'] !== '' && isset($errors[$state['last_error']])) {
+                echo ' ' . esc_html(sprintf(
+                    /* translators: %s: reason the last delivery failed. */
+                    __('Last attempt: %s.', 'citlyze-ai-crawler-tracker'),
+                    $errors[$state['last_error']]
+                ));
+            }
+        ?></p>
         <h2><?php echo esc_html__('Connection test', 'citlyze-ai-crawler-tracker'); ?></h2>
         <p><?php echo esc_html__('Send a signed test event. It verifies the connection without adding to crawler totals.', 'citlyze-ai-crawler-tracker'); ?></p>
         <form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>">
