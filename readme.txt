@@ -1,14 +1,14 @@
-=== AI Crawler Control by Citlyze – robots.txt for GPTBot & AI Bots ===
+=== AI Crawler Control by Citlyze – robots.txt & AEO Audit ===
 Contributors: citlyze
 Tags: ai crawlers, robots.txt, gptbot, aeo, ai seo
 Requires at least: 6.4
 Tested up to: 7.1
 Requires PHP: 7.2
-Stable tag: 3.0.0
+Stable tag: 3.1.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
-Control GPTBot, ClaudeBot and PerplexityBot in robots.txt, see what blocks ChatGPT search, and block AI training while staying in AI answers.
+Control GPTBot, ClaudeBot and PerplexityBot in robots.txt, site-wide or per section, find what blocks ChatGPT search, and check posts for AI answers.
 
 == Description ==
 
@@ -22,8 +22,11 @@ Robots.txt is the file AI crawlers check before they read a page, which makes it
 * **Finds what blocks them.** Names the plugin, theme or setting behind each blocking rule. It also flags a robots.txt file on the server that overrides WordPress, the "Discourage search engines" setting, Cloudflare's managed robots.txt, and hosts or security plugins that can turn crawlers away before robots.txt is read.
 * **AI crawler rules with a preview.** Block AI training and stay in AI search, block all AI crawlers, or choose crawlers one by one. You see the exact lines before saving, and you can undo. Search engines such as Google and Bing are never blocked from here.
 * **Content-Signal line (optional).** Declares your AI training preference in robots.txt for crawlers that read the Content Signals convention.
+* **Rules for parts of your site.** Keep AI training crawlers, or every AI crawler, out of sections such as /members/ or /downloads/ while the rest of the site stays open. The check marks crawlers kept out of a section as "Limited".
+* **AI readiness in the editor.** A panel in the block editor, or a box in the classic editor, scores each post for AI answers from 0 to 100: crawler access for that exact page, one clear H1, question-shaped headings, short answers under headings, tables and lists, schema markup, and title and meta description. Content checks update as you write; the full score runs after you save. It uses the same scoring as the Citlyze Chrome extension.
+* **AI suggestions, only when you ask.** On WordPress 7.0 and later, with an AI provider set up in WordPress, the editor panel can suggest a question for a heading or draft a short answer under it. You read the suggestion first; nothing changes until you click Insert, and Undo takes it back out.
 
-Everything above runs inside your WordPress admin and your browser. Nothing is sent to Citlyze or anyone else.
+Everything above runs inside your WordPress site and your browser, and nothing is sent to Citlyze. AI suggestions are the one exception, and only when you click: they go to the AI provider you set up in WordPress.
 
 = Block AI training, stay in AI search =
 
@@ -50,7 +53,9 @@ A Citlyze account and a site key generated in Citlyze are required for tracking 
 
 = External services =
 
-The free tools in this plugin make no requests to Citlyze or any other outside service. They only read your own site from your browser, such as its robots.txt file and the pages being checked.
+The free tools in this plugin make no requests to Citlyze. They read your own site from your browser, such as its robots.txt file and the pages being checked.
+
+AI suggestions in the editor use the AI provider set up in WordPress (WordPress 7.0 and later), and only when an author clicks "Suggest a question" or "Draft a short answer". The heading and up to about 4,000 characters of the text under it then go to that provider through WordPress's AI client, under that provider's terms and privacy policy. Nothing goes to Citlyze. Without an AI provider set up in WordPress, the editor shows no suggestions and sends nothing.
 
 The optional Citlyze connection connects to the Citlyze endpoint entered by the site administrator. It requires a Citlyze account and cannot provide tracking without that service.
 
@@ -85,6 +90,14 @@ Start with Citlyze > AI crawler access. It shows whether your robots.txt blocks 
 
 Only when you choose AI crawler rules and save them. The plugin then adds a marked block of rules to the end of the robots.txt WordPress serves, after anything other plugins write. Until then it changes nothing, and "Undo last change" puts back your previous choice.
 
+= Can I block AI crawlers from part of my site only? =
+
+Yes. Under "Parts of your site", add a path such as /members/ and choose whether to keep out AI training crawlers or all AI crawlers. The rest of the site keeps your choice for the whole site. Crawlers that get rules for a section keep following your site's other robots.txt rules too, because the plugin repeats them in their group.
+
+= Where do AI suggestions come from? =
+
+From the AI provider set up in WordPress 7.0 and later, such as OpenAI, Anthropic or Google, never from Citlyze. A suggestion is only requested when you click, you see it before anything changes, and Insert adds it as plain text that Undo removes. Without a provider set up in WordPress, the panel shows no suggestions.
+
 = Does it work with Yoast SEO, Rank Math and All in One SEO? =
 
 Yes. Their robots.txt rules stay as they are, and the check names them when they block a crawler. The plugin's own rules are added after theirs.
@@ -96,6 +109,10 @@ A robots.txt file on the server is sent directly by your web server, so WordPres
 = Is a Citlyze account required? =
 
 No. The AI crawler tools work without an account. An account is only needed to track AI crawler visits and visits from AI answers in Citlyze.
+
+= Does the AI readiness score match the Citlyze Chrome extension? =
+
+Yes. The editor panel uses the same checks and scoring as the Citlyze Chrome extension and the free AEO grader on citlyze.com. A published page gets the same score on all three.
 
 = Does it slow my site down? =
 
@@ -137,8 +154,17 @@ If a database backup leaks, rotate the site key in Citlyze under AI Crawlers > I
 2. AI crawler rules, with a preview of the exact lines before you save.
 3. Connect Citlyze: optional tracking of verified AI crawler visits and visits from AI answers.
 4. Verified AI crawler visits in the Citlyze dashboard.
+5. AI readiness in the block editor: the page score, with content checks that update as you write.
+6. AI crawler rules for parts of your site, such as keeping AI training crawlers out of /members/.
+7. AI suggestions in the editor: a question for a heading, shown before anything changes.
 
 == Changelog ==
+
+= 3.1.0 =
+* New: AI readiness panel in the block editor and a box in the classic editor. Scores each post for AI answers with the same checks as the Citlyze Chrome extension.
+* New: pre-publish AI readiness checks.
+* New: AI crawler rules for parts of your site, for AI training crawlers or all AI crawlers. Groups repeat your site's other robots.txt rules so nothing else changes for those crawlers.
+* New: AI suggestions in the block editor, from the AI provider set up in WordPress 7.0 and later: a question for a heading, or a short answer under it, inserted only when you click.
 
 = 3.0.0 =
 * New: free AI crawler access check. Reads the robots.txt your site serves and shows which of 44 AI crawlers it lets in, grouped into AI search, AI assistants and AI training.
@@ -177,6 +203,9 @@ If a database backup leaks, rotate the site key in Citlyze under AI Crawlers > I
 * Expanded crawler coverage while separating unconfirmed claims from verified totals.
 
 == Upgrade Notice ==
+
+= 3.1.0 =
+Adds AI readiness scoring to the post editor, AI crawler rules for parts of your site, and AI suggestions from the AI provider set up in WordPress.
 
 = 3.0.0 =
 Adds free AI crawler tools: see which AI crawlers can read your site and choose AI crawler rules with a preview. Connection settings move to the new Citlyze menu.

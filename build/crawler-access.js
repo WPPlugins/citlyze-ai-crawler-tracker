@@ -771,6 +771,66 @@ ${text}` : text;
     }
   }
 
+  var MAX_SECTIONS = 20;
+  var MAX_SECTION_LENGTH = 200;
+  function normalizeSectionPath(path) {
+    return path.trim().replace(/[^\x00-\x7F]/gu, (character) => {
+      try {
+        return encodeURIComponent(character);
+      } catch {
+        return character;
+      }
+    });
+  }
+  function sectionPathError(path) {
+    if (path === "" || path[0] !== "/") return "slash";
+    const bare = path.replaceAll("*", "");
+    if ((bare === "/" || bare === "/$") && path !== "/$") return "whole-site";
+    if (path.length > MAX_SECTION_LENGTH) return "length";
+    if (!/^\/[A-Za-z0-9\-._~!$&'()*+,;=:@%/?]*$/.test(path) || /%(?![0-9A-Fa-f]{2})/.test(path)) return "characters";
+    if (path.slice(0, -1).includes("$")) return "dollar";
+    return null;
+  }
+  function sectionErrors(sections) {
+    const seen = /* @__PURE__ */ new Set();
+    return sections.map((section) => {
+      const path = normalizeSectionPath(section.path);
+      if (path === "") return null;
+      const error = sectionPathError(path);
+      if (error) return error;
+      if (seen.has(path)) return "duplicate";
+      seen.add(path);
+      return null;
+    });
+  }
+  function sectionsPayload(sections) {
+    return sections.map((section) => ({ path: normalizeSectionPath(section.path), scope: section.scope })).filter((section) => section.path !== "");
+  }
+  function validSections(sections) {
+    const errors = sectionErrors(sections);
+    return sectionsPayload(sections.filter((_section, index) => errors[index] === null));
+  }
+  function sectionSample(path) {
+    return path.replace(/\$$/, "").replaceAll("*", "x");
+  }
+  function limitedSections(robots, homeUrl, sections) {
+    const limited = /* @__PURE__ */ new Map();
+    const origin = new URL(homeUrl).origin;
+    for (const section of sections) {
+      let url;
+      try {
+        url = new URL(`${origin}${sectionSample(section.path)}`).href;
+      } catch {
+        continue;
+      }
+      for (const row of evaluateBotAccess(robots, url)) {
+        if (row.allowed) continue;
+        limited.set(row.agent.id, [...limited.get(row.agent.id) ?? [], { path: section.path, row }]);
+      }
+    }
+    return limited;
+  }
+
   function blockedIds(policy, agents = AI_CRAWLER_AGENTS) {
     return agents.filter((agent) => {
       if (agent.webSearch) return false;
@@ -796,8 +856,14 @@ ${text}` : text;
   function customFrom(policy, agents = AI_CRAWLER_AGENTS) {
     return { ...policy, mode: "custom", blocked: blockedIds(policy, agents) };
   }
+  function sameSections(a = [], b = []) {
+    const left = sectionsPayload(a);
+    const right = sectionsPayload(b);
+    return left.length === right.length && left.every((section, index) => section.path === right[index].path && section.scope === right[index].scope);
+  }
   function samePolicy(a, b) {
     if (a.mode !== b.mode || a.content_signal !== b.content_signal) return false;
+    if (!sameSections(a.sections, b.sections)) return false;
     if (a.mode !== "custom") return true;
     const left = [...a.blocked].sort();
     const right = [...b.blocked].sort();
@@ -816,7 +882,7 @@ ${text}` : text;
     }
   }
 
-  var { Button, CheckboxControl, Notice, RadioControl, Spinner, ToggleControl } = wp.components;
+  var { Button, CheckboxControl, Notice, RadioControl, SelectControl, Spinner, TextControl, ToggleControl } = wp.components;
   var SLOW_MS = 5e3;
   var TIMEOUT_MS = 2e4;
   var boot = window.citlyzeCrawlerAccess;
@@ -840,10 +906,16 @@ ${text}` : text;
       window.clearTimeout(timer);
     }
   }
-  function policyPayload(policy) {
-    return { mode: policy.mode, blocked: policy.blocked, content_signal: policy.content_signal };
+  function policyPayload(policy, preview = false) {
+    const payload = { mode: policy.mode, blocked: policy.blocked, content_signal: policy.content_signal };
+    if (!boot.sections) return payload;
+    const sections = policy.sections ?? [];
+    return { ...payload, sections: preview ? validSections(sections) : sectionsPayload(sections) };
   }
-  function StatusPill({ allowed }) {
+  function StatusPill({ allowed, limited = false }) {
+    if (allowed && limited) {
+      return /* @__PURE__ */ wp.element.createElement("span", { className: "citlyze-pill is-limited" }, __("Limited", "citlyze-ai-crawler-tracker"));
+    }
     return /* @__PURE__ */ wp.element.createElement("span", { className: `citlyze-pill ${allowed ? "is-allowed" : "is-blocked"}` }, allowed ? __("Allowed", "citlyze-ai-crawler-tracker") : __("Blocked", "citlyze-ai-crawler-tracker"));
   }
   function blockReason(row, analysis) {
@@ -856,14 +928,26 @@ ${text}` : text;
     const names = sources.map(sourceLabel).join(", ");
     return match.source === "wildcard" ? sprintf(__("Blocked for every crawler by %1$s (%2$s).", "citlyze-ai-crawler-tracker"), names, rule) : sprintf(__("Blocked by %1$s (%2$s).", "citlyze-ai-crawler-tracker"), names, rule);
   }
-  function CrawlerTable({ rows, analysis }) {
+  function limitedReason(entries, analysis) {
+    const paths = entries.map((entry) => entry.path).join(", ");
+    const labels = /* @__PURE__ */ new Set();
+    for (const entry of entries) {
+      for (const source of sourcesForMatch(entry.row.match, analysis.sources)) labels.add(sourceLabel(source));
+    }
+    return labels.size > 0 ? sprintf(__("Blocked from %1$s by %2$s.", "citlyze-ai-crawler-tracker"), paths, [...labels].join(", ")) : sprintf(__("Blocked from %s.", "citlyze-ai-crawler-tracker"), paths);
+  }
+  function CrawlerTable({
+    rows,
+    analysis,
+    limited
+  }) {
     const grouped = GROUP_ORDER.map((group) => ({
       group,
       rows: rows.filter((row) => groupOf(row.agent) === group)
     })).filter((entry) => entry.rows.length > 0);
     return /* @__PURE__ */ wp.element.createElement("div", { className: "citlyze-groups" }, grouped.map(({ group, rows: groupRows }) => {
       const allowed = groupRows.filter((row) => row.allowed).length;
-      return /* @__PURE__ */ wp.element.createElement("section", { className: "citlyze-group", key: group }, /* @__PURE__ */ wp.element.createElement("h3", null, groupTitle(group), " ", /* @__PURE__ */ wp.element.createElement("span", { className: "citlyze-count" }, sprintf(__("%1$d of %2$d allowed", "citlyze-ai-crawler-tracker"), allowed, groupRows.length))), /* @__PURE__ */ wp.element.createElement("p", { className: "description" }, groupDescription(group)), /* @__PURE__ */ wp.element.createElement("table", { className: "widefat striped citlyze-table" }, /* @__PURE__ */ wp.element.createElement("tbody", null, groupRows.map((row) => /* @__PURE__ */ wp.element.createElement("tr", { key: row.agent.id }, /* @__PURE__ */ wp.element.createElement("td", { className: "citlyze-agent" }, /* @__PURE__ */ wp.element.createElement("strong", null, row.agent.name), /* @__PURE__ */ wp.element.createElement("span", { className: "citlyze-muted" }, row.agent.organization)), /* @__PURE__ */ wp.element.createElement("td", { className: "citlyze-status" }, /* @__PURE__ */ wp.element.createElement(StatusPill, { allowed: row.allowed })), /* @__PURE__ */ wp.element.createElement("td", { className: "citlyze-reason" }, row.allowed ? "" : blockReason(row, analysis), row.agent.robotsOnly ? /* @__PURE__ */ wp.element.createElement("span", { className: "citlyze-muted" }, __(
+      return /* @__PURE__ */ wp.element.createElement("section", { className: "citlyze-group", key: group }, /* @__PURE__ */ wp.element.createElement("h3", null, groupTitle(group), " ", /* @__PURE__ */ wp.element.createElement("span", { className: "citlyze-count" }, sprintf(__("%1$d of %2$d allowed", "citlyze-ai-crawler-tracker"), allowed, groupRows.length))), /* @__PURE__ */ wp.element.createElement("p", { className: "description" }, groupDescription(group)), /* @__PURE__ */ wp.element.createElement("table", { className: "widefat striped citlyze-table" }, /* @__PURE__ */ wp.element.createElement("tbody", null, groupRows.map((row) => /* @__PURE__ */ wp.element.createElement("tr", { key: row.agent.id }, /* @__PURE__ */ wp.element.createElement("td", { className: "citlyze-agent" }, /* @__PURE__ */ wp.element.createElement("strong", null, row.agent.name), /* @__PURE__ */ wp.element.createElement("span", { className: "citlyze-muted" }, row.agent.organization)), /* @__PURE__ */ wp.element.createElement("td", { className: "citlyze-status" }, /* @__PURE__ */ wp.element.createElement(StatusPill, { allowed: row.allowed, limited: limited.has(row.agent.id) })), /* @__PURE__ */ wp.element.createElement("td", { className: "citlyze-reason" }, row.allowed ? limited.has(row.agent.id) ? limitedReason(limited.get(row.agent.id) ?? [], analysis) : "" : blockReason(row, analysis), row.agent.robotsOnly ? /* @__PURE__ */ wp.element.createElement("span", { className: "citlyze-muted" }, __(
         "A robots.txt control only; no crawler visits under this name.",
         "citlyze-ai-crawler-tracker"
       )) : null, row.agent.id === "google-extended" ? /* @__PURE__ */ wp.element.createElement("span", { className: "citlyze-muted" }, __(
@@ -1059,9 +1143,10 @@ ${text}` : text;
       items.push({
         key: `replaced-${source.kind}-${source.name}`,
         status: "info",
+        // The source opens the sentence, and its label starts lowercase ("the … plugin").
         body: sprintf(
           __("%s rewrites the robots.txt WordPress generates.", "citlyze-ai-crawler-tracker"),
-          sourceLabel(source)
+          sourceLabel(source).replace(/^./u, (first) => first.toLocaleUpperCase())
         )
       });
     }
@@ -1124,10 +1209,10 @@ ${text}` : text;
     }
     return /* @__PURE__ */ wp.element.createElement("div", { className: "citlyze-findings" }, items.map((item) => /* @__PURE__ */ wp.element.createElement(Notice, { key: item.key, status: item.status, isDismissible: false }, item.body)));
   }
-  function modeHelp(mode) {
+  function modeHelp(mode, hasSections) {
     switch (mode) {
       case "off":
-        return __("Add nothing. Your robots.txt stays as it is.", "citlyze-ai-crawler-tracker");
+        return hasSections ? __("Add nothing for the whole site. The rules for parts of your site below still apply.", "citlyze-ai-crawler-tracker") : __("Add nothing. Your robots.txt stays as it is.", "citlyze-ai-crawler-tracker");
       case "block-training":
         return __(
           "Keeps AI training crawlers out while ChatGPT search, Perplexity and other AI answers can still read and cite you.",
@@ -1154,13 +1239,15 @@ ${text}` : text;
     const [error, setError] = useState("");
     const dirty = !samePolicy(draft, state.policy);
     const draftBlocked = useMemo(() => new Set(blockedIds(draft)), [draft]);
+    const sectionsInvalid = boot.sections ? sectionErrors(draft.sections ?? []).some(Boolean) : false;
+    const sectionsKey = JSON.stringify(boot.sections ? validSections(draft.sections ?? []) : []);
     useEffect(() => {
       setDraft(state.policy);
-    }, [state.policy.mode, state.policy.content_signal, state.policy.blocked.join(",")]);
+    }, [state.policy.mode, state.policy.content_signal, state.policy.blocked.join(","), JSON.stringify(state.policy.sections ?? [])]);
     useEffect(() => {
       let cancelled = false;
       const timer = window.setTimeout(() => {
-        wp.apiFetch({ path: "/citlyze/v1/crawler-policy/preview", method: "POST", data: policyPayload(draft) }).then((result) => {
+        wp.apiFetch({ path: "/citlyze/v1/crawler-policy/preview", method: "POST", data: policyPayload(draft, true) }).then((result) => {
           if (!cancelled) setPreview(result);
         }).catch(() => {
           if (!cancelled) setPreview(null);
@@ -1170,7 +1257,7 @@ ${text}` : text;
         cancelled = true;
         window.clearTimeout(timer);
       };
-    }, [draft.mode, draft.content_signal, draft.blocked.join(",")]);
+    }, [draft.mode, draft.content_signal, draft.blocked.join(","), sectionsKey]);
     const previewCounts = useMemo(() => {
       if (!preview) return null;
       const text = printed ? `${printed}
@@ -1214,7 +1301,7 @@ ${preview.virtual_robots}` : preview.virtual_robots;
     return /* @__PURE__ */ wp.element.createElement("section", { className: "citlyze-card citlyze-policy" }, /* @__PURE__ */ wp.element.createElement("h2", null, __("Your AI crawler rules", "citlyze-ai-crawler-tracker")), /* @__PURE__ */ wp.element.createElement("p", { className: "description" }, __(
       "Rules are added to the end of your robots.txt inside a marked block, after anything other plugins write. Crawlers you allow keep following your existing rules.",
       "citlyze-ai-crawler-tracker"
-    )), /* @__PURE__ */ wp.element.createElement(
+    )), boot.sections ? /* @__PURE__ */ wp.element.createElement("h3", null, __("The whole site", "citlyze-ai-crawler-tracker")) : null, /* @__PURE__ */ wp.element.createElement(
       RadioControl,
       {
         selected: draft.mode,
@@ -1226,7 +1313,7 @@ ${preview.virtual_robots}` : preview.virtual_robots;
           { label: __("Custom", "citlyze-ai-crawler-tracker"), value: "custom" }
         ]
       }
-    ), /* @__PURE__ */ wp.element.createElement("p", { className: "citlyze-help" }, modeHelp(draft.mode)), draft.mode === "custom" ? /* @__PURE__ */ wp.element.createElement("div", { className: "citlyze-custom" }, GROUP_ORDER.map((group) => {
+    ), /* @__PURE__ */ wp.element.createElement("p", { className: "citlyze-help" }, modeHelp(draft.mode, sectionsPayload(draft.sections ?? []).length > 0)), draft.mode === "custom" ? /* @__PURE__ */ wp.element.createElement("div", { className: "citlyze-custom" }, GROUP_ORDER.map((group) => {
       const agents = AI_CRAWLER_AGENTS.filter((agent) => groupOf(agent) === group);
       if (agents.length === 0) return null;
       return /* @__PURE__ */ wp.element.createElement("fieldset", { key: group }, /* @__PURE__ */ wp.element.createElement("legend", null, groupTitle(group)), agents.map((agent) => /* @__PURE__ */ wp.element.createElement(
@@ -1261,6 +1348,13 @@ ${preview.virtual_robots}` : preview.virtual_robots;
         onChange: (checked) => setDraft({ ...draft, content_signal: checked }),
         __nextHasNoMarginBottom: true
       }
+    ) : null, boot.sections ? /* @__PURE__ */ wp.element.createElement(
+      SectionsEditor,
+      {
+        sections: draft.sections ?? [],
+        siteWide: draftBlocked,
+        onChange: (sections) => setDraft({ ...draft, sections })
+      }
     ) : null, preview ? /* @__PURE__ */ wp.element.createElement("div", { className: "citlyze-preview" }, /* @__PURE__ */ wp.element.createElement("h3", null, __("Preview", "citlyze-ai-crawler-tracker")), previewCounts ? /* @__PURE__ */ wp.element.createElement("p", null, sprintf(
       __(
         "With these rules: %1$d of %2$d AI search and assistant crawlers allowed, %3$d of %4$d AI training crawlers allowed.",
@@ -1274,7 +1368,7 @@ ${preview.virtual_robots}` : preview.virtual_robots;
       Button,
       {
         variant: "primary",
-        disabled: !dirty || saving,
+        disabled: !dirty || saving || sectionsInvalid,
         isBusy: saving,
         onClick: () => save("/citlyze/v1/crawler-policy", policyPayload(draft))
       },
@@ -1289,6 +1383,116 @@ ${preview.virtual_robots}` : preview.virtual_robots;
       "WordPress cannot serve these rules on this site. Copy them into your robots.txt file:",
       "citlyze-ai-crawler-tracker"
     )), /* @__PURE__ */ wp.element.createElement(CopyBlock, { text: [state.content_signal ? `Content-Signal: ${state.content_signal}` : "", state.block].filter(Boolean).join("\n\n") })) : null);
+  }
+  function sectionErrorText(error) {
+    switch (error) {
+      case "slash":
+        return __("Start with a slash, like /members/.", "citlyze-ai-crawler-tracker");
+      case "whole-site":
+        return __("This covers the whole site. Use the choice for the whole site above.", "citlyze-ai-crawler-tracker");
+      case "length":
+        return sprintf(__("Use at most %d characters.", "citlyze-ai-crawler-tracker"), MAX_SECTION_LENGTH);
+      case "characters":
+        return __("Use only characters allowed in web addresses, plus * and $.", "citlyze-ai-crawler-tracker");
+      case "dollar":
+        return __("A $ can only come last, where it marks the end of the address.", "citlyze-ai-crawler-tracker");
+      case "duplicate":
+        return __("This section is already listed.", "citlyze-ai-crawler-tracker");
+    }
+  }
+  function SectionsEditor({
+    sections,
+    siteWide,
+    onChange
+  }) {
+    const errors = sectionErrors(sections);
+    const covered = (scope) => AI_CRAWLER_AGENTS.filter((agent) => !agent.webSearch && (scope === "ai" || agent.category === "training")).every(
+      (agent) => siteWide.has(agent.id)
+    );
+    const update = (index, change) => onChange(sections.map((section, at) => at === index ? { ...section, ...change } : section));
+    return /* @__PURE__ */ wp.element.createElement("div", { className: "citlyze-sections" }, /* @__PURE__ */ wp.element.createElement("h3", null, __("Parts of your site", "citlyze-ai-crawler-tracker")), /* @__PURE__ */ wp.element.createElement("p", { className: "description" }, __(
+      "Keep AI crawlers out of some parts of the site only, such as members-only pages or downloads. Enter the path as it appears in the address, like /members/. A * matches any characters; a $ at the end matches the end of the address. Search engines are never blocked here.",
+      "citlyze-ai-crawler-tracker"
+    )), sections.length > 0 ? /* @__PURE__ */ wp.element.createElement("table", { className: "widefat citlyze-sections-table" }, /* @__PURE__ */ wp.element.createElement("thead", null, /* @__PURE__ */ wp.element.createElement("tr", null, /* @__PURE__ */ wp.element.createElement("th", { scope: "col" }, __("Path", "citlyze-ai-crawler-tracker")), /* @__PURE__ */ wp.element.createElement("th", { scope: "col" }, __("Keep out", "citlyze-ai-crawler-tracker")), /* @__PURE__ */ wp.element.createElement("th", { scope: "col" }, /* @__PURE__ */ wp.element.createElement("span", { className: "screen-reader-text" }, __("Actions", "citlyze-ai-crawler-tracker"))))), /* @__PURE__ */ wp.element.createElement("tbody", null, sections.map((section, index) => /* @__PURE__ */ wp.element.createElement("tr", { key: index, className: errors[index] ? "has-error" : "" }, /* @__PURE__ */ wp.element.createElement("td", null, /* @__PURE__ */ wp.element.createElement(
+      TextControl,
+      {
+        label: __("Path", "citlyze-ai-crawler-tracker"),
+        hideLabelFromVision: true,
+        value: section.path,
+        placeholder: "/members/",
+        help: errors[index] ? sectionErrorText(errors[index]) : section.path.trim() !== "" && covered(section.scope) ? __(
+          "Your choice for the whole site already keeps these crawlers out everywhere.",
+          "citlyze-ai-crawler-tracker"
+        ) : void 0,
+        onChange: (value) => update(index, { path: value }),
+        __nextHasNoMarginBottom: true,
+        __next40pxDefaultSize: true
+      }
+    )), /* @__PURE__ */ wp.element.createElement("td", null, /* @__PURE__ */ wp.element.createElement(
+      SelectControl,
+      {
+        label: __("Keep out", "citlyze-ai-crawler-tracker"),
+        hideLabelFromVision: true,
+        value: section.scope,
+        options: [
+          { label: __("AI training crawlers", "citlyze-ai-crawler-tracker"), value: "training" },
+          { label: __("All AI crawlers", "citlyze-ai-crawler-tracker"), value: "ai" }
+        ],
+        onChange: (value) => update(index, { scope: value }),
+        __nextHasNoMarginBottom: true,
+        __next40pxDefaultSize: true
+      }
+    )), /* @__PURE__ */ wp.element.createElement("td", { className: "citlyze-sections-remove" }, /* @__PURE__ */ wp.element.createElement(
+      Button,
+      {
+        variant: "tertiary",
+        isDestructive: true,
+        onClick: () => onChange(sections.filter((_section, at) => at !== index))
+      },
+      __("Remove", "citlyze-ai-crawler-tracker")
+    )))))) : null, /* @__PURE__ */ wp.element.createElement(
+      Button,
+      {
+        variant: "secondary",
+        disabled: sections.length >= MAX_SECTIONS,
+        onClick: () => onChange([...sections, { path: "", scope: "training" }])
+      },
+      __("Add a section", "citlyze-ai-crawler-tracker")
+    ), sections.length >= MAX_SECTIONS ? /* @__PURE__ */ wp.element.createElement("span", { className: "citlyze-muted" }, sprintf(__("You can add up to %d sections.", "citlyze-ai-crawler-tracker"), MAX_SECTIONS)) : null);
+  }
+  function KeepWatching({ monitor, onChange }) {
+    const [saving, setSaving] = useState(false);
+    const [error, setError] = useState("");
+    const setEmail = async (email) => {
+      setSaving(true);
+      setError("");
+      try {
+        const next = await wp.apiFetch({ path: "/citlyze/v1/monitor", method: "POST", data: { email } });
+        onChange(next);
+      } catch (caught) {
+        const message = caught?.message;
+        setError(message || __("The setting could not be saved.", "citlyze-ai-crawler-tracker"));
+      } finally {
+        setSaving(false);
+      }
+    };
+    return /* @__PURE__ */ wp.element.createElement("section", { className: "citlyze-card citlyze-watch" }, /* @__PURE__ */ wp.element.createElement("h2", null, __("Keep watching", "citlyze-ai-crawler-tracker")), /* @__PURE__ */ wp.element.createElement("p", { className: "description" }, __(
+      "Once a day, this site checks its own robots.txt. If something you did not choose here starts keeping AI search and assistant crawlers or search engines out, a notice appears in your dashboard and Site Health reports it.",
+      "citlyze-ai-crawler-tracker"
+    )), /* @__PURE__ */ wp.element.createElement(
+      ToggleControl,
+      {
+        label: __("Also email me when that happens", "citlyze-ai-crawler-tracker"),
+        help: sprintf(
+          __("One email per change, sent to %s, the site's administration email address.", "citlyze-ai-crawler-tracker"),
+          monitor.email_to
+        ),
+        checked: monitor.email,
+        disabled: saving,
+        onChange: (checked) => void setEmail(checked),
+        __nextHasNoMarginBottom: true
+      }
+    ), error ? /* @__PURE__ */ wp.element.createElement(Notice, { status: "error", isDismissible: false }, error) : null, /* @__PURE__ */ wp.element.createElement("p", { className: "citlyze-muted" }, monitor.checked ? sprintf(__("Last checked %s.", "citlyze-ai-crawler-tracker"), monitor.checked) : __("The first check runs shortly.", "citlyze-ai-crawler-tracker"), " ", /* @__PURE__ */ wp.element.createElement("a", { href: monitor.site_health_url }, __("Open Site Health", "citlyze-ai-crawler-tracker"))));
   }
   function App() {
     const [state, setState] = useState(null);
@@ -1323,6 +1527,10 @@ ${preview.virtual_robots}` : preview.virtual_robots;
       () => analysis && state ? evaluateBotAccess(analysis.evaluated, state.home_url) : [],
       [analysis, state]
     );
+    const limited = useMemo(
+      () => analysis && state && boot.sections ? limitedSections(analysis.evaluated, state.home_url, state.policy.sections ?? []) : /* @__PURE__ */ new Map(),
+      [analysis, state]
+    );
     if (loadError) {
       return /* @__PURE__ */ wp.element.createElement(Notice, { status: "error", isDismissible: false }, loadError);
     }
@@ -1340,7 +1548,7 @@ ${preview.virtual_robots}` : preview.virtual_robots;
         served: analysis.reachability === "ok" ? analysis.evaluated : null,
         onSaved: (next) => void refresh(next)
       }
-    ), /* @__PURE__ */ wp.element.createElement("section", { className: "citlyze-card" }, /* @__PURE__ */ wp.element.createElement("h2", null, __("Crawler by crawler", "citlyze-ai-crawler-tracker")), /* @__PURE__ */ wp.element.createElement(CrawlerTable, { rows, analysis })), /* @__PURE__ */ wp.element.createElement("section", { className: "citlyze-card citlyze-limits" }, /* @__PURE__ */ wp.element.createElement("h2", null, __("What this check cannot see", "citlyze-ai-crawler-tracker")), /* @__PURE__ */ wp.element.createElement("p", null, __(
+    ), /* @__PURE__ */ wp.element.createElement("section", { className: "citlyze-card" }, /* @__PURE__ */ wp.element.createElement("h2", null, __("Crawler by crawler", "citlyze-ai-crawler-tracker")), /* @__PURE__ */ wp.element.createElement(CrawlerTable, { rows, analysis, limited })), boot.monitor && state.monitor?.enabled ? /* @__PURE__ */ wp.element.createElement(KeepWatching, { monitor: state.monitor, onChange: (monitor) => setState({ ...state, monitor }) }) : null, /* @__PURE__ */ wp.element.createElement("section", { className: "citlyze-card citlyze-limits" }, /* @__PURE__ */ wp.element.createElement("h2", null, __("What this check cannot see", "citlyze-ai-crawler-tracker")), /* @__PURE__ */ wp.element.createElement("p", null, __(
       "This checks your rules. Firewalls, security plugins and CDN bot protection can still turn crawlers away before robots.txt is read, and robots.txt does not tell you whether AI crawlers actually visit.",
       "citlyze-ai-crawler-tracker"
     )), /* @__PURE__ */ wp.element.createElement("p", null, state.connected ? __(

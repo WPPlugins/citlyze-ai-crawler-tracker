@@ -10,6 +10,8 @@
  *
  * Only Disallow groups are written. Crawlers the policy allows get no group of
  * their own, so they keep following the site's existing "User-agent: *" rules.
+ * When the sections module is loaded, a policy can also close parts of the
+ * site to some crawlers (see includes/sections.php).
  */
 
 if (!defined('ABSPATH')) {
@@ -48,8 +50,8 @@ function citlyze_ai_agents_by_id() {
 
 /**
  * Normalise a policy from storage or a request: unknown modes fall back to
- * off, and the custom list keeps only known ids that are not classic search
- * engines.
+ * off, the custom list keeps only known ids that are not classic search
+ * engines, and sections are kept only while the sections module is loaded.
  */
 function citlyze_ai_policy_sanitize($input) {
     $input = is_array($input) ? $input : array();
@@ -68,6 +70,9 @@ function citlyze_ai_policy_sanitize($input) {
     }
     $policy['content_signal'] = !empty($input['content_signal']);
     $policy['updated_at'] = isset($input['updated_at']) ? max(0, (int) $input['updated_at']) : 0;
+    if (function_exists('citlyze_sections_sanitize')) {
+        $policy['sections'] = citlyze_sections_sanitize(isset($input['sections']) ? $input['sections'] : array());
+    }
     return $policy;
 }
 
@@ -189,15 +194,110 @@ function citlyze_ai_policy_content_signal($policy) {
     return 'search=yes, ' . implode(', ', $signals);
 }
 
+/* --------------------------- Reading robots.txt --------------------------- */
+
+/**
+ * trim() as JavaScript does it: browsers strip Unicode spaces and the byte
+ * order mark too, and the screen's verdicts come from the browser.
+ */
+function citlyze_ai_robots_trim($text) {
+    $space = '[\s\x{00A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}\x{FEFF}]';
+    $trimmed = preg_replace('/^' . $space . '+|' . $space . '+$/u', '', (string) $text);
+    // Not valid UTF-8: the Unicode-aware pattern refuses it.
+    return is_string($trimmed) ? $trimmed : trim((string) $text);
+}
+
+/**
+ * robots.txt groups, as parseRobotsTxt() in @citlyze/audit-core reads them,
+ * so PHP and the screen agree on which rules a crawler follows. Pinned by
+ * integrations/wordpress/ui/tests/fixtures/robots-root.json.
+ */
+function citlyze_ai_robots_parse($content) {
+    $groups = array();
+    $current = null;
+    $seen_rules = false;
+    $order = 0;
+    foreach (preg_split('/\r?\n/', (string) $content) as $raw) {
+        $hash = strpos($raw, '#');
+        $line = citlyze_ai_robots_trim($hash === false ? $raw : substr($raw, 0, $hash));
+        // A line break inside the line ends the match, as in JavaScript.
+        if ($line === '' || !preg_match('/^([^:]+):([^\r\n]*)$/D', $line, $parts)) {
+            continue;
+        }
+        $key = strtolower(citlyze_ai_robots_trim($parts[1]));
+        $value = citlyze_ai_robots_trim($parts[2]);
+        if ($key === 'user-agent') {
+            if ($current === null || $seen_rules) {
+                if ($current !== null && (!empty($current['agents']) || !empty($current['rules']))) {
+                    $groups[] = $current;
+                }
+                $current = array('agents' => array(), 'rules' => array());
+                $seen_rules = false;
+            }
+            $current['agents'][] = strtolower($value);
+            continue;
+        }
+        if ($current !== null && ($key === 'allow' || $key === 'disallow')) {
+            $current['rules'][] = array('allow' => $key === 'allow', 'path' => $value, 'order' => $order);
+            $seen_rules = true;
+            $order++;
+        }
+    }
+    if ($current !== null && (!empty($current['agents']) || !empty($current['rules']))) {
+        $groups[] = $current;
+    }
+    return $groups;
+}
+
+/**
+ * The groups a token follows, chosen as evaluateRobots() in audit-core
+ * chooses them: the groups naming it most specifically (a group's name
+ * matches when the token contains it), else the "*" groups. Returns them
+ * with the length of the winning name, 0 for "*".
+ */
+function citlyze_ai_robots_groups_for($groups, $token) {
+    $token = strtolower($token);
+    $matching = array();
+    $longest = 0;
+    foreach ($groups as $group) {
+        $best = -1;
+        $wildcard = false;
+        foreach ($group['agents'] as $agent) {
+            if ($agent === '*') {
+                $wildcard = true;
+                $best = max($best, 0);
+            } elseif ($agent === '' || strpos($token, $agent) !== false) {
+                $best = max($best, strlen($agent));
+            }
+        }
+        if ($best >= 0) {
+            $matching[] = array('group' => $group, 'best' => $best, 'wildcard' => $wildcard);
+            $longest = max($longest, $best);
+        }
+    }
+    $selected = array();
+    foreach ($matching as $entry) {
+        if ($longest > 0 ? $entry['best'] === $longest : $entry['wildcard']) {
+            $selected[] = $entry['group'];
+        }
+    }
+    return array('length' => $longest, 'groups' => $selected);
+}
+
 /**
  * The marked block of Disallow groups for a policy, or '' when it blocks
  * nothing. One group per crawler, listing every token that crawler answers
  * to. The web_search check repeats here on purpose: whatever reaches this
  * point, a classic search engine token is never written.
+ *
+ * $robots is the robots.txt text the block goes after. Groups for sections
+ * repeat the rules their crawlers follow in it (see includes/sections.php).
  */
-function citlyze_ai_policy_block($policy) {
+function citlyze_ai_policy_block($policy, $robots = '') {
+    $policy = citlyze_ai_policy_sanitize($policy);
     $blocked = citlyze_ai_policy_blocked_ids($policy);
-    if (empty($blocked)) {
+    $has_sections = function_exists('citlyze_sections_groups') && !empty($policy['sections']);
+    if (empty($blocked) && !$has_sections) {
         return '';
     }
     $agents = citlyze_ai_agents_by_id();
@@ -218,6 +318,20 @@ function citlyze_ai_policy_block($policy) {
         }
         $lines[] = 'Disallow: /';
         $lines[] = '';
+    }
+    if ($has_sections) {
+        // The groups above count as rules crawlers follow: under robots.txt
+        // name matching, Diffbot-User follows a "User-agent: Diffbot" group.
+        $site_wide = implode("\n", array_slice($lines, 2));
+        foreach (citlyze_sections_groups($policy, rtrim((string) $robots) . "\n\n" . $site_wide, $blocked) as $group) {
+            foreach ($group as $line) {
+                $lines[] = $line;
+            }
+            $lines[] = '';
+        }
+    }
+    if (count($lines) === 2) {
+        return '';
     }
     if (end($lines) === '') {
         array_pop($lines);
@@ -248,12 +362,12 @@ function citlyze_ai_add_content_signal($output, $signal) {
 /** robots_txt filter: runs last so no other plugin can drop the block. */
 function citlyze_ai_robots_txt($output, $public = true) {
     $policy = citlyze_ai_policy_active();
-    if ($policy['mode'] === 'off') {
+    if ($policy['mode'] === 'off' && empty($policy['sections'])) {
         return $output;
     }
     $output = (string) $output;
     $output = citlyze_ai_add_content_signal($output, citlyze_ai_policy_content_signal($policy));
-    $block = citlyze_ai_policy_block($policy);
+    $block = citlyze_ai_policy_block($policy, $output);
     if ($block !== '') {
         $output = rtrim($output, "\n") . "\n\n" . $block;
     }
@@ -290,6 +404,29 @@ function citlyze_ai_virtual_robots($policy = null) {
     return $output;
 }
 
+/** WordPress's robots.txt output with this plugin's marked block taken out. */
+function citlyze_ai_policy_strip_block($text) {
+    $text = (string) $text;
+    $begin = strpos($text, CITLYZE_AI_POLICY_BEGIN);
+    if ($begin === false) {
+        return $text;
+    }
+    $end = strpos($text, CITLYZE_AI_POLICY_END, $begin);
+    $after = $end === false ? '' : ltrim(substr($text, $end + strlen(CITLYZE_AI_POLICY_END)), "\n");
+    return rtrim(substr($text, 0, $begin)) . "\n" . ($after === '' ? '' : "\n" . $after);
+}
+
+/**
+ * The robots.txt text the block is added to: the file on the server when
+ * there is one (the owner copies the block into it), else what WordPress
+ * serves. Either way without a block already in it: a file can hold one
+ * pasted earlier, and its groups must not pass for rules the crawlers
+ * follow on their own, or the block replacing it would repeat nothing.
+ */
+function citlyze_ai_policy_base_robots($physical, $virtual) {
+    return citlyze_ai_policy_strip_block($physical['exists'] ? $physical['content'] : $virtual);
+}
+
 /** A robots.txt file on disk is served by the web server; WordPress never runs. */
 function citlyze_ai_physical_robots() {
     if (!function_exists('get_home_path')) {
@@ -322,16 +459,24 @@ function citlyze_ai_policy_rest_permission() {
     return current_user_can('manage_options');
 }
 
+function citlyze_ai_policy_rest_args() {
+    $args = array(
+        'mode' => array('type' => 'string', 'enum' => citlyze_ai_policy_modes(), 'required' => true),
+        'blocked' => array('type' => 'array', 'items' => array('type' => 'string'), 'default' => array()),
+        'content_signal' => array('type' => 'boolean', 'default' => false),
+    );
+    if (function_exists('citlyze_sections_rest_arg')) {
+        $args['sections'] = citlyze_sections_rest_arg();
+    }
+    return $args;
+}
+
 function citlyze_ai_policy_rest_routes() {
     register_rest_route('citlyze/v1', '/crawler-policy', array(
         'methods' => 'POST',
         'callback' => 'citlyze_ai_policy_rest_save',
         'permission_callback' => 'citlyze_ai_policy_rest_permission',
-        'args' => array(
-            'mode' => array('type' => 'string', 'enum' => citlyze_ai_policy_modes(), 'required' => true),
-            'blocked' => array('type' => 'array', 'items' => array('type' => 'string'), 'default' => array()),
-            'content_signal' => array('type' => 'boolean', 'default' => false),
-        ),
+        'args' => citlyze_ai_policy_rest_args(),
     ));
     register_rest_route('citlyze/v1', '/crawler-policy/undo', array(
         'methods' => 'POST',
@@ -342,11 +487,7 @@ function citlyze_ai_policy_rest_routes() {
         'methods' => 'POST',
         'callback' => 'citlyze_ai_policy_rest_preview',
         'permission_callback' => 'citlyze_ai_policy_rest_permission',
-        'args' => array(
-            'mode' => array('type' => 'string', 'enum' => citlyze_ai_policy_modes(), 'required' => true),
-            'blocked' => array('type' => 'array', 'items' => array('type' => 'string'), 'default' => array()),
-            'content_signal' => array('type' => 'boolean', 'default' => false),
-        ),
+        'args' => citlyze_ai_policy_rest_args(),
     ));
 }
 add_action('rest_api_init', 'citlyze_ai_policy_rest_routes');
@@ -356,6 +497,7 @@ function citlyze_ai_policy_from_request($request) {
         'mode' => $request->get_param('mode'),
         'blocked' => $request->get_param('blocked'),
         'content_signal' => $request->get_param('content_signal'),
+        'sections' => $request->get_param('sections'),
     ));
 }
 
@@ -371,9 +513,10 @@ function citlyze_ai_policy_rest_undo() {
 
 function citlyze_ai_policy_rest_preview($request) {
     $policy = citlyze_ai_policy_from_request($request);
+    $virtual = citlyze_ai_virtual_robots($policy);
     return rest_ensure_response(array(
-        'virtual_robots' => citlyze_ai_virtual_robots($policy),
-        'block' => citlyze_ai_policy_block($policy),
+        'virtual_robots' => $virtual,
+        'block' => citlyze_ai_policy_block($policy, citlyze_ai_policy_base_robots(citlyze_ai_physical_robots(), $virtual)),
         'content_signal' => citlyze_ai_policy_content_signal($policy),
     ));
 }

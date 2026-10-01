@@ -331,15 +331,16 @@ function citlyze_ai_access_state() {
     // the final text; third-party filters run once per request.
     $trace = citlyze_ai_robots_trace();
     $connected = function_exists('citlyze_crawler_is_configured') && citlyze_crawler_is_configured(citlyze_crawler_settings());
-    return array(
+    $physical = citlyze_ai_physical_robots();
+    $access = array(
         'policy' => $state['policy'],
         'previous' => $state['previous'],
         'blocked' => citlyze_ai_policy_blocked_ids($state['policy']),
-        'block' => citlyze_ai_policy_block($state['policy']),
+        'block' => citlyze_ai_policy_block($state['policy'], citlyze_ai_policy_base_robots($physical, $trace['output'])),
         'content_signal' => citlyze_ai_policy_content_signal($state['policy']),
         'diagnosis' => array(
             'discouraged' => (string) get_option('blog_public') === '0',
-            'physical_file' => citlyze_ai_physical_robots(),
+            'physical_file' => $physical,
             'home_in_subfolder' => citlyze_ai_home_in_subfolder(),
             'subdirectory_subsite' => citlyze_ai_is_subdirectory_subsite(),
             // WordPress only routes /robots.txt with a permalink structure set.
@@ -354,6 +355,10 @@ function citlyze_ai_access_state() {
         'robots_url' => citlyze_ai_robots_url(),
         'connected' => $connected,
     );
+    if (function_exists('citlyze_monitor_public_state')) {
+        $access['monitor'] = citlyze_monitor_public_state();
+    }
+    return $access;
 }
 
 function citlyze_ai_access_rest_routes() {
@@ -394,6 +399,9 @@ function citlyze_ai_access_enqueue($hook_suffix) {
     citlyze_admin_enqueue_bundle('crawler-access', 'citlyzeCrawlerAccess', array(
         'connectUrl' => admin_url('admin.php?page=citlyze-ai-crawler-tracker'),
         'learnMoreUrl' => 'https://citlyze.com/features/ai-crawler-tracking?utm_source=wordpress&utm_medium=plugin&utm_campaign=crawler-access',
+        // Features from later modules stay hidden unless their module is loaded.
+        'sections' => function_exists('citlyze_sections_sanitize'),
+        'monitor' => function_exists('citlyze_monitor_public_state'),
     ));
 }
 add_action('admin_enqueue_scripts', 'citlyze_ai_access_enqueue');

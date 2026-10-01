@@ -243,3 +243,112 @@
     width: auto;
   }
 }
+
+/* Limited: allowed on the home page, kept out of a section. */
+.citlyze-pill.is-limited {
+  background: #fcf9e8;
+  color: #614200;
+}
+
+.citlyze-policy > h3,
+.citlyze-sections > h3 {
+  margin: 20px 0 4px;
+}
+
+.citlyze-sections {
+  margin: 8px 0 16px;
+}
+
+.citlyze-sections-table {
+  margin: 12px 0;
+  max-width: 760px;
+}
+
+.citlyze-sections-table td {
+  vertical-align: top;
+}
+
+.citlyze-sections-table td:first-child {
+  width: 55%;
+}
+
+.citlyze-sections-table tr.has-error .components-base-control__help {
+  color: #b32d2e;
+}
+
+.citlyze-sections-remove {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.citlyze-watch .components-toggle-control {
+  margin: 12px 0 8px;
+}
+
+/* AI suggestions under a failing heading check. */
+.citlyze-suggestions ul {
+  list-style: none;
+  margin: 6px 0;
+  padding: 0;
+}
+
+/* Inside a check's list item: not the check list's dot-and-text grid. */
+.citlyze-checks .citlyze-suggest-row {
+  display: block;
+  border-left: 2px solid #dcdcde;
+  padding: 2px 0 2px 8px;
+  margin-bottom: 8px;
+}
+
+.citlyze-suggest-heading {
+  display: block;
+  color: #50575e;
+  overflow-wrap: anywhere;
+}
+
+.citlyze-suggestion p {
+  background: #f6f7f7;
+  border-radius: 2px;
+  padding: 6px 8px;
+  margin: 4px 0;
+}
+
+.citlyze-suggest-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.citlyze-suggest-error .components-button.is-link {
+  margin-top: 2px;
+}
+
+/* Phones: each section stacks (path, then what to keep out and Remove); the
+   fields keep their own labels for screen readers. */
+@media (max-width: 782px) {
+  .citlyze-sections-table thead {
+    display: none;
+  }
+
+  .citlyze-sections-table,
+  .citlyze-sections-table tbody,
+  .citlyze-sections-table tr,
+  .citlyze-sections-table td,
+  .citlyze-sections-table td:first-child {
+    display: block;
+    width: auto;
+  }
+
+  .citlyze-sections-table tr + tr {
+    border-top: 1px solid #f0f0f1;
+  }
+
+  .citlyze-sections-table td {
+    padding: 6px 10px;
+  }
+
+  .citlyze-sections-remove {
+    text-align: left;
+  }
+}
