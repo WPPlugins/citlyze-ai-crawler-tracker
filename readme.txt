@@ -1,46 +1,62 @@
-=== AI Crawler Tracker by Citlyze – AEO & GEO Analytics ===
+=== AI Crawler Control by Citlyze – robots.txt for GPTBot & AI Bots ===
 Contributors: citlyze
-Tags: ai, seo, aeo, geo, analytics
-Requires at least: 6.0
+Tags: ai crawlers, robots.txt, gptbot, aeo, ai seo
+Requires at least: 6.4
 Tested up to: 7.1
 Requires PHP: 7.2
-Stable tag: 2.3.0
+Stable tag: 3.0.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
-Track GPTBot, ClaudeBot, PerplexityBot and other verified AI crawlers, plus referrals from ChatGPT, Perplexity and other AI answer engines.
+Control GPTBot, ClaudeBot and PerplexityBot in robots.txt, see what blocks ChatGPT search, and block AI training while staying in AI answers.
 
 == Description ==
 
-AI Crawler Tracker by Citlyze shows you which AI crawlers visit your WordPress site and which AI answer engines send you human visitors. It is built for AI SEO: generative engine optimization (GEO), answer engine optimization (AEO), and LLM visibility measurement.
+AI Crawler Control shows which AI crawlers can read your WordPress site and names whatever blocks the rest. You can keep AI training crawlers out of your content and stay in ChatGPT search, Perplexity and other AI answers. It is free, works without an account, and never blocks Google, Bing or other search engines.
 
-AI search engines and LLM chatbots such as ChatGPT, Claude, Perplexity, Gemini, and Copilot discover your content by crawling it, and most AI bots never execute JavaScript, so JavaScript analytics tools cannot see them. This plugin runs server-side inside WordPress, so it observes the AI bot traffic that reaches PHP and reports it to your Citlyze workspace.
+Robots.txt is the file AI crawlers check before they read a page, which makes it the first step of answer engine optimization (AEO) and generative engine optimization (GEO). It is also easy to get wrong. A plugin, a theme, your host or your CDN can add rules you never see, and one wrong line can remove you from AI search while doing nothing about AI training.
 
-= Features =
+= Free, no account needed =
 
-* Server-side AI bot detection that JavaScript analytics misses: GPTBot, ChatGPT-User, OAI-SearchBot, ClaudeBot, PerplexityBot, Bingbot, Amazonbot, Applebot, Google and Meta AI crawlers, and many more.
-* Verified AI crawler analytics: Citlyze independently confirms that a request genuinely came from the bot it claims to be, so spoofed user agents never inflate your numbers.
-* AI referral tracking: see when ChatGPT, Perplexity, Gemini, Copilot, Claude, Meta AI, Grok, DeepSeek, or Mistral send real visitors to your pages.
-* Web Bot Auth support: cryptographically signed AI agents are recognised and passed to Citlyze for verification.
-* No impact on page speed: a matching request is noted in the site's own database, and delivery happens after the response is finished or on a one-minute schedule. Nothing loads in visitors' browsers, and the plugin sets no cookies.
-* Exact status codes and redirects: counts show the real response (200, 301, 404, 410, 500), including requests another plugin redirects before WordPress renders a page, and where each redirect pointed.
-* Reliable delivery: events are sent in signed batches and retried if Citlyze is briefly unreachable, so a short outage does not lose them.
-* Security-first settings: the signing secret is write-only and stored encrypted, with optional wp-config.php constants so it never touches the database.
-* Clean uninstall: the plugin removes its settings, its delivery queue, and its scheduled tasks when you delete it.
+* **AI crawler access check.** Reads the robots.txt your site actually serves, the way crawlers receive it, and shows which of 44 known AI crawlers it lets in: AI search crawlers (OAI-SearchBot, PerplexityBot, Claude-SearchBot), AI assistants that fetch pages on request (ChatGPT-User, Claude-User, Perplexity-User) and AI training crawlers (GPTBot, ClaudeBot, Google-Extended, CCBot).
+* **Finds what blocks them.** Names the plugin, theme or setting behind each blocking rule. It also flags a robots.txt file on the server that overrides WordPress, the "Discourage search engines" setting, Cloudflare's managed robots.txt, and hosts or security plugins that can turn crawlers away before robots.txt is read.
+* **AI crawler rules with a preview.** Block AI training and stay in AI search, block all AI crawlers, or choose crawlers one by one. You see the exact lines before saving, and you can undo. Search engines such as Google and Bing are never blocked from here.
+* **Content-Signal line (optional).** Declares your AI training preference in robots.txt for crawlers that read the Content Signals convention.
 
-A Citlyze account and a site key generated in Citlyze are required. Tracking stays inactive until an administrator enters valid settings. The plugin sends signed events only for matching crawler, signed-agent, or AI-referral requests. Citlyze independently verifies supported crawler sources before adding them to verified totals; other claims remain separate diagnostics.
+Everything above runs inside your WordPress admin and your browser. Nothing is sent to Citlyze or anyone else.
 
-= Why track AI crawlers? =
+= Block AI training, stay in AI search =
 
-AI search is becoming a real discovery channel. Whether ChatGPT, Perplexity, or Gemini can cite your site starts with whether their crawlers can reach it. Tracking AI crawler visits tells you which bots read your content, how often they come back, and which pages they fetch, and tracking AI referrals tells you when that visibility turns into visitors. That measurement is the foundation of any GEO or AEO strategy.
+OpenAI, Anthropic, Perplexity and others run separate crawlers for separate jobs. GPTBot collects training data. OAI-SearchBot builds the index ChatGPT search cites. ChatGPT-User fetches a page when someone asks ChatGPT about it. Blocking GPTBot keeps your content out of future model training. Blocking OAI-SearchBot removes you from ChatGPT search answers, which is rarely what a site owner wants.
+
+The "Block AI training, stay in AI search" choice blocks training crawlers only. Google-Extended is a special case: it controls whether Gemini uses your content for training and for grounding answers in the Gemini app and Vertex AI. It has no effect on Google Search, AI Overviews or AI Mode.
+
+= Optional: connect Citlyze =
+
+Robots.txt says what crawlers may do, not what they actually do. With a Citlyze account, the plugin also reports AI crawler visits and visits from AI answers to your Citlyze workspace:
+
+* **Server-side AI bot detection that JavaScript analytics misses:** GPTBot, ChatGPT-User, OAI-SearchBot, ClaudeBot, PerplexityBot, Bingbot, Amazonbot, Applebot, Google and Meta AI crawlers, and many more.
+* **Verified AI crawler analytics:** Citlyze independently confirms that a request came from the bot it claims to be, so spoofed user agents never inflate your numbers.
+* **AI referral tracking:** see when ChatGPT, Perplexity, Gemini, Copilot, Claude, Meta AI, Grok, DeepSeek or Mistral send real visitors to your pages.
+* **Web Bot Auth support:** cryptographically signed AI agents are recognised and passed to Citlyze for verification.
+* **No impact on page speed:** a matching request is noted in the site's own database, and delivery happens after the response is finished or on a one-minute schedule. Nothing loads in visitors' browsers, and the plugin sets no cookies.
+* **Exact status codes and redirects:** counts show the real response (200, 301, 404, 410, 500), including requests another plugin redirects before WordPress renders a page, and where each redirect pointed.
+* **Reliable delivery:** events are sent in signed batches and retried if Citlyze is briefly unreachable.
+* **Security-first settings:** the signing secret is write-only and stored encrypted, with optional wp-config.php constants so it never touches the database.
+
+Citlyze itself tracks how ChatGPT, Gemini, Perplexity and Google's AI answers respond to the questions your customers ask, and whether they cite you.
+
+A Citlyze account and a site key generated in Citlyze are required for tracking only. Tracking stays inactive until an administrator enters valid settings.
 
 = External services =
 
-This plugin connects to the Citlyze endpoint entered by the site administrator. It requires a Citlyze account and cannot provide tracking without that service.
+The free tools in this plugin make no requests to Citlyze or any other outside service. They only read your own site from your browser, such as its robots.txt file and the pages being checked.
+
+The optional Citlyze connection connects to the Citlyze endpoint entered by the site administrator. It requires a Citlyze account and cannot provide tracking without that service.
 
 For a request from a known AI crawler or signed agent, the plugin sends the visitor IP address, user agent, requested path, query string, HTTP status code, HTTP method, the request host, and for redirects the redirect destination (a same-site path, or only the domain for an external destination) and the name of the plugin that issued it. When Web Bot Auth is present, it also sends bounded Signature, Signature-Input, Signature-Agent, and safe original-request metadata so Citlyze can independently verify the signature. When a human visitor arrives from a supported AI answer engine, the plugin sends the referrer URL without its query string. The site key ID, a timestamp, a request signature, and a one-time nonce authenticate each batch. Once a day the plugin also downloads Citlyze's current list of known crawlers, signed with your site key, so newly launched crawlers are recognised without a plugin update.
 
-Data is sent only when the request carries a recognised crawler user agent, contains bounded Web Bot Auth headers, comes from a supported AI-referrer host, or when an administrator explicitly sends a connection test. Requests are never sent for ordinary human page views, and a human visitor's query string is never sent. Matching requests wait in a table in your WordPress database until delivery, at most one day. Citlyze uses the IP address and signature metadata transiently for verification and does not store them. Referrer URLs are not stored. Citlyze persists aggregate counters, and on plans that include the crawl log it also keeps a per-request record of verified crawler and signed agent visits (time, path, sanitized query string, status code, and redirect destination; never an IP address or user agent) for up to 30 days. Sanitized user-agent samples may be retained in bounded diagnostics for unrecognized bots.
+Data is sent only when the connection is configured and the request carries a recognised crawler user agent, contains bounded Web Bot Auth headers, comes from a supported AI-referrer host, or when an administrator explicitly sends a connection test. Requests are never sent for ordinary human page views, and a human visitor's query string is never sent. Matching requests wait in a table in your WordPress database until delivery, at most one day. Citlyze uses the IP address and signature metadata transiently for verification and does not store them. Referrer URLs are not stored. Citlyze persists aggregate counters, and on plans that include the crawl log it also keeps a per-request record of verified crawler and signed agent visits (time, path, sanitized query string, status code, and redirect destination; never an IP address or user agent) for up to 30 days. Sanitized user-agent samples may be retained in bounded diagnostics for unrecognized bots.
 
 Service terms: https://citlyze.com/terms-of-service
 
@@ -48,41 +64,64 @@ Privacy policy: https://citlyze.com/privacy-policy
 
 == Installation ==
 
-1. Upload the plugin ZIP in WordPress under Plugins > Add New > Upload Plugin.
-2. Activate "AI Crawler Tracker by Citlyze".
-3. In Citlyze, open AI Crawlers > Install tracking and generate a site key.
-4. In WordPress, open Settings > AI Crawler Tracker and enter the tracker URL, key ID, and signing secret.
-5. Save the settings, then use "Send test event" to verify the connection.
+1. In WordPress, go to Plugins > Add New, search for "AI Crawler Control", then install and activate the plugin.
+2. Open Citlyze > AI crawler access. The check runs straight away.
+3. Optional: choose AI crawler rules, review the preview, and save.
+4. Optional, to track AI crawler visits: in Citlyze, open AI Crawlers > Install tracking and generate a site key. In WordPress, open Citlyze > Connect Citlyze, enter the tracker URL, key ID and signing secret, save, and use "Send test event" to verify the connection.
 
 For security-conscious hosts, define `CITLYZE_CRAWLER_SIGNING_KEY` in `wp-config.php`. The plugin hashes it in memory and does not store it in the WordPress database. `CITLYZE_CRAWLER_ENDPOINT` and `CITLYZE_CRAWLER_KEY_ID` may be defined there as well.
 
 == Frequently Asked Questions ==
 
-= Does this work with full-page caching or a CDN? =
+= How do I block GPTBot without leaving ChatGPT search? =
 
-Only when the request reaches WordPress. A full-page cache or CDN can respond without running PHP, so those crawler visits are not visible to this plugin. The settings page tells you when it detects a page cache. Use the Citlyze Cloudflare Worker, or upload your server logs in Citlyze, for sites where most traffic is served from a cache or the edge.
+Open Citlyze > AI crawler access and choose "Block AI training, stay in AI search". It blocks GPTBot and the other training crawlers and leaves OAI-SearchBot and ChatGPT-User alone, so ChatGPT search can still read and cite your pages. The preview shows the exact lines before you save.
 
-= What can the plugin not see? =
+= Why can't ChatGPT or Perplexity find my site? =
+
+Start with Citlyze > AI crawler access. It shows whether your robots.txt blocks OAI-SearchBot, PerplexityBot or the assistants that fetch pages, and which plugin, theme or setting wrote the rule. It also flags the "Discourage search engines" setting and hosts or firewalls that can block crawlers before robots.txt is read. Being readable is the first requirement; whether AI answers then cite you depends on your content and your competitors, which is what Citlyze measures.
+
+= Will this change my robots.txt? =
+
+Only when you choose AI crawler rules and save them. The plugin then adds a marked block of rules to the end of the robots.txt WordPress serves, after anything other plugins write. Until then it changes nothing, and "Undo last change" puts back your previous choice.
+
+= Does it work with Yoast SEO, Rank Math and All in One SEO? =
+
+Yes. Their robots.txt rules stay as they are, and the check names them when they block a crawler. The plugin's own rules are added after theirs.
+
+= My site has a robots.txt file on the server. What happens? =
+
+A robots.txt file on the server is sent directly by your web server, so WordPress and its plugins cannot add to it. The check reads that file, and the plugin shows the rules you chose so you can copy them into it.
+
+= Is a Citlyze account required? =
+
+No. The AI crawler tools work without an account. An account is only needed to track AI crawler visits and visits from AI answers in Citlyze.
+
+= Does it slow my site down? =
+
+No. The checks run only on the plugin's admin screens. On the public site, the plugin only adds its rules when robots.txt is requested, and, if you connect Citlyze, notes AI crawler requests without loading anything in visitors' browsers.
+
+= With Citlyze: does tracking work with full-page caching or a CDN? =
+
+Only when the request reaches WordPress. A full-page cache or CDN can respond without running PHP, so those crawler visits are not visible to this plugin. The connection screen tells you when it detects a page cache. Use the Citlyze Cloudflare Worker, or upload your server logs in Citlyze, for sites where most traffic is served from a cache or the edge.
+
+= With Citlyze: what can tracking not see? =
 
 Anything that never reaches WordPress: redirects done by your web server or CDN (for example rules in .htaccess or nginx, or a host-level redirect to https or www), requests a firewall blocks before WordPress loads, and pages served from a full-page cache. The Citlyze Cloudflare Worker or a log upload covers those.
 
-= My site is behind a proxy or load balancer. Does verification still work? =
+= With Citlyze: my site is behind a proxy or load balancer. Does verification still work? =
 
-Citlyze confirms a crawler by its IP address, so the plugin needs the real visitor address. Behind Cloudflare this works automatically: the plugin trusts Cloudflare's visitor header only for requests that come from Cloudflare's own network. Behind another proxy, choose the header it sets and list its addresses under Settings > AI Crawler Tracker > Visitor IP behind a proxy.
+Citlyze confirms a crawler by its IP address, so the plugin needs the real visitor address. Behind Cloudflare this works automatically: the plugin trusts Cloudflare's visitor header only for requests that come from Cloudflare's own network. Behind another proxy, choose the header it sets and list its addresses under Citlyze > Connect Citlyze > Visitor IP behind a proxy.
 
-= Which crawlers are counted? =
+= With Citlyze: which crawlers are counted? =
 
-The plugin recognises crawlers that issue live page requests, including GPTBot, ChatGPT-User, OAI-SearchBot, ClaudeBot, PerplexityBot, Googlebot, Google Gemini Notebook, Google-Agent, Atlassian Rovo, Amazonbot, Applebot, Bingbot, Meta crawlers, and others. The list is updated with each release.
+The plugin recognises crawlers that issue live page requests, including GPTBot, ChatGPT-User, OAI-SearchBot, ClaudeBot, PerplexityBot, Googlebot, Google Gemini Notebook, Google-Agent, Atlassian Rovo, Amazonbot, Applebot, Bingbot, Meta crawlers, and others. The list is updated daily from Citlyze and with each release.
 
 Citlyze independently confirms that a request genuinely came from the crawler it claims to be before counting it as verified. A user-agent string on its own is only a claim, so unconfirmed requests are reported separately as diagnostics and never inflate verified crawler totals.
 
-= Does this help with AI SEO, GEO, or AEO? =
-
-Tracking is the measurement side of generative engine optimization. The plugin shows whether AI crawlers actually reach your pages and whether AI answer engines send you visitors, so you can tell if your optimization work is having an effect. It does not modify your content or your robots.txt.
-
 = Where does the data go? =
 
-Events go to the Citlyze endpoint configured in Settings. See the External services section for the exact fields, timing, retention summary, and policy links.
+The free tools send nothing anywhere. With the Citlyze connection configured, events go to the Citlyze endpoint entered in Citlyze > Connect Citlyze. See the External services section for the exact fields, timing, retention summary, and policy links.
 
 = How is the signing secret stored? =
 
@@ -94,11 +133,21 @@ If a database backup leaks, rotate the site key in Citlyze under AI Crawlers > I
 
 == Screenshots ==
 
-1. Connection settings, the write-only signing-secret field, and the signed connection test.
-2. Verified AI crawler visits in the Citlyze dashboard: totals, top crawler, trend, and visits over time.
-3. User-triggered agents and verification diagnostics: verified totals kept separate from unverified user-agent claims.
+1. The AI crawler access check: which AI search, assistant and training crawlers your robots.txt lets in, and what blocks the rest.
+2. AI crawler rules, with a preview of the exact lines before you save.
+3. Connect Citlyze: optional tracking of verified AI crawler visits and visits from AI answers.
+4. Verified AI crawler visits in the Citlyze dashboard.
 
 == Changelog ==
+
+= 3.0.0 =
+* New: free AI crawler access check. Reads the robots.txt your site serves and shows which of 44 AI crawlers it lets in, grouped into AI search, AI assistants and AI training.
+* New: names the plugin, theme, file or setting behind each blocking rule, and flags hosts, CDNs and security plugins that can block crawlers before robots.txt is read.
+* New: AI crawler rules for robots.txt: block AI training and stay in AI search, block all AI crawlers, or choose crawlers one by one, with a preview and undo. Search engines are never blocked.
+* New: optional Content-Signal line.
+* New: Citlyze menu in wp-admin. The connection settings moved from Settings > AI Crawler Tracker to Citlyze > Connect Citlyze; old links redirect.
+* Renamed to AI Crawler Control by Citlyze.
+* Requires WordPress 6.4 or later.
 
 = 2.3.0 =
 * Reports the exact HTTP status code (301, 302, 404, 410, 500 and others) instead of only 404.
@@ -113,14 +162,11 @@ If a database backup leaks, rotate the site key in Citlyze under AI Crawlers > I
 * Hits reported by the plugin are now labeled with their own source in the Citlyze dashboard, so plugin-collected traffic can be told apart from other collectors.
 
 = 2.1.0 =
-
 * Expanded the AI answer-engine referrer list (Copilot, Duck.ai, Poe, Phind, HuggingChat and more).
 * AI referrals are now also detected from utm_source values that AI engines append when no referrer is sent (for example ChatGPT's utm_source=chatgpt.com).
 * Reports the matched utm_source with referral events for stripped-referrer attribution.
 
-
 = 2.0.0 =
-
 * Renamed the plugin to AI Crawler Tracker by Citlyze.
 * Added encrypted, write-only signing-secret storage and wp-config overrides.
 * Enforced HTTPS endpoints and improved request-input sanitization.
@@ -132,8 +178,8 @@ If a database backup leaks, rotate the site key in Citlyze under AI Crawlers > I
 
 == Upgrade Notice ==
 
-= 2.3.0 =
-Exact status codes, redirect tracking, queued delivery with retries, and correct visitor IPs behind proxies. Update to keep reporting: Citlyze now expects this version's event format.
+= 3.0.0 =
+Adds free AI crawler tools: see which AI crawlers can read your site and choose AI crawler rules with a preview. Connection settings move to the new Citlyze menu.
 
 = 2.0.0 =
 Encrypted signing-secret storage, enforced HTTPS endpoints, and a stricter signed request format. Re-paste your signing secret after upgrading.

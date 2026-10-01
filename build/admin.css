@@ -1,0 +1,245 @@
+/* Citlyze screens. Plain admin styles that follow the WordPress colour
+   scheme; nothing here loads outside the plugin's own screens and panels. */
+
+.citlyze-app,
+.citlyze-access {
+  max-width: 1100px;
+}
+
+.citlyze-intro {
+  font-size: 14px;
+  max-width: 760px;
+}
+
+.citlyze-loading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #50575e;
+}
+
+.citlyze-muted {
+  display: block;
+  color: #646970;
+  font-size: 12px;
+  margin-top: 2px;
+}
+
+.citlyze-card {
+  background: #fff;
+  border: 1px solid #dcdcde;
+  border-radius: 4px;
+  padding: 16px 20px;
+  margin: 16px 0;
+}
+
+.citlyze-card > h2 {
+  margin-top: 0;
+}
+
+.citlyze-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 12px;
+  margin: 16px 0;
+}
+
+.citlyze-tile {
+  background: #fff;
+  border: 1px solid #dcdcde;
+  border-left: 4px solid #00a32a;
+  border-radius: 4px;
+  padding: 12px 16px;
+}
+
+.citlyze-tile.is-warn {
+  border-left-color: #dba617;
+}
+
+.citlyze-tile-value {
+  display: block;
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.citlyze-tile-label {
+  display: block;
+  font-weight: 500;
+}
+
+.citlyze-findings .components-notice {
+  margin: 0 0 8px;
+}
+
+.citlyze-group {
+  margin-top: 20px;
+}
+
+.citlyze-group h3 {
+  margin-bottom: 4px;
+}
+
+.citlyze-count {
+  font-weight: 400;
+  color: #646970;
+  margin-left: 6px;
+}
+
+.citlyze-table td {
+  vertical-align: top;
+}
+
+.citlyze-agent {
+  width: 30%;
+}
+
+.citlyze-status {
+  width: 90px;
+}
+
+.citlyze-pill {
+  display: inline-block;
+  border-radius: 999px;
+  padding: 1px 10px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.citlyze-pill.is-allowed {
+  background: #edfaef;
+  color: #00450c;
+}
+
+.citlyze-pill.is-blocked {
+  background: #fcf0f1;
+  color: #8a2424;
+}
+
+.citlyze-policy .components-radio-control {
+  margin-top: 12px;
+}
+
+.citlyze-help {
+  color: #50575e;
+  margin: 8px 0 16px;
+  max-width: 760px;
+}
+
+.citlyze-custom {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 16px;
+  margin-bottom: 16px;
+}
+
+.citlyze-custom fieldset {
+  border: 1px solid #dcdcde;
+  border-radius: 4px;
+  padding: 8px 12px 12px;
+}
+
+.citlyze-custom legend {
+  font-weight: 600;
+  padding: 0 4px;
+}
+
+.citlyze-custom .components-checkbox-control {
+  margin-top: 6px;
+}
+
+.citlyze-preview {
+  margin-top: 16px;
+}
+
+.citlyze-code,
+.citlyze-copy pre {
+  background: #f6f7f7;
+  border: 1px solid #dcdcde;
+  border-radius: 4px;
+  padding: 10px 12px;
+  max-height: 260px;
+  overflow: auto;
+  font-size: 12px;
+  white-space: pre;
+}
+
+.citlyze-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-top: 16px;
+}
+
+.citlyze-fixed-file {
+  margin-top: 16px;
+}
+
+.citlyze-copy {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.citlyze-footer {
+  margin-top: 24px;
+  color: #646970;
+}
+
+/* Editor panel (block editor sidebar and classic meta box). */
+
+.citlyze-readiness-score {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.citlyze-readiness-score strong {
+  font-size: 28px;
+  line-height: 1;
+}
+
+.citlyze-checks {
+  list-style: none;
+  margin: 8px 0;
+  padding: 0;
+}
+
+.citlyze-checks li {
+  display: grid;
+  grid-template-columns: 16px 1fr;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.citlyze-check-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  margin-top: 4px;
+  background: #a7aaad;
+}
+
+.citlyze-check-dot.is-pass {
+  background: #00a32a;
+}
+
+.citlyze-check-dot.is-warn {
+  background: #dba617;
+}
+
+.citlyze-check-dot.is-fail {
+  background: #d63638;
+}
+
+.citlyze-check-label {
+  font-weight: 500;
+}
+
+@media (max-width: 782px) {
+  .citlyze-agent {
+    width: auto;
+  }
+}

@@ -1,15 +1,15 @@
 <?php
 /**
- * Plugin Name: AI Crawler Tracker by Citlyze
+ * Plugin Name: AI Crawler Control by Citlyze – robots.txt for GPTBot & AI Bots
  * Plugin URI: https://citlyze.com/integrations
- * Description: Track verified AI crawler visits and referrals from AI answer engines in Citlyze.
- * Version: 2.3.0
+ * Description: See which AI crawlers can read your site and what blocks the rest, choose AI crawler rules for robots.txt, and connect Citlyze to track verified AI crawler visits.
+ * Version: 3.0.0
  * Author: Citlyze
  * Author URI: https://citlyze.com
  * License: GPLv2 or later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
  * Text Domain: citlyze-ai-crawler-tracker
- * Requires at least: 6.0
+ * Requires at least: 6.4
  * Requires PHP: 7.2
  */
 
@@ -18,7 +18,7 @@ if (!defined('ABSPATH')) {
 }
 
 const CITLYZE_CRAWLER_OPTION = 'citlyze_crawler_tracker_settings';
-const CITLYZE_CRAWLER_VERSION = '2.3.0';
+const CITLYZE_CRAWLER_VERSION = '3.0.0';
 const CITLYZE_CRAWLER_SCHEMA = '3';
 const CITLYZE_CRAWLER_DB_VERSION = '1';
 const CITLYZE_CRAWLER_DB_VERSION_OPTION = 'citlyze_crawler_db_version';
@@ -34,6 +34,17 @@ const CITLYZE_CRAWLER_BATCH_EVENTS = 50;
 const CITLYZE_CRAWLER_BATCH_BYTES = 200000;
 const CITLYZE_CRAWLER_MAX_ATTEMPTS = 8;
 const CITLYZE_CRAWLER_MAX_AGE_SECONDS = 86400;
+const CITLYZE_PLUGIN_FILE = __FILE__;
+
+// The free tools live in includes/. Each module is loaded when present, and
+// every module checks for the others before relying on them.
+foreach (array('registry', 'admin', 'crawler-policy', 'diagnosis', 'editor', 'llms-txt', 'abilities') as $citlyze_module) {
+    $citlyze_module_file = __DIR__ . '/includes/' . $citlyze_module . '.php';
+    if (is_readable($citlyze_module_file)) {
+        require_once $citlyze_module_file;
+    }
+}
+unset($citlyze_module, $citlyze_module_file);
 
 
 /** Lowercased user-agent tokens for crawlers that issue live page requests.
@@ -1217,12 +1228,24 @@ function citlyze_crawler_cron_schedules($schedules) {
 }
 add_filter('cron_schedules', 'citlyze_crawler_cron_schedules');
 
+/**
+ * Delivery and the daily list download only have work to do once Citlyze is
+ * connected. A site using just the free tools gets no scheduled tasks, and
+ * disconnecting removes them.
+ */
 function citlyze_crawler_schedule_events() {
-    if (!wp_next_scheduled(CITLYZE_CRAWLER_FLUSH_HOOK)) {
-        wp_schedule_event(time() + 60, 'citlyze_crawler_minute', CITLYZE_CRAWLER_FLUSH_HOOK);
-    }
-    if (!wp_next_scheduled(CITLYZE_CRAWLER_LISTS_HOOK)) {
-        wp_schedule_event(time() + 300, 'daily', CITLYZE_CRAWLER_LISTS_HOOK);
+    $configured = citlyze_crawler_is_configured(citlyze_crawler_settings());
+    $tasks = array(
+        CITLYZE_CRAWLER_FLUSH_HOOK => array(60, 'citlyze_crawler_minute'),
+        CITLYZE_CRAWLER_LISTS_HOOK => array(300, 'daily'),
+    );
+    foreach ($tasks as $hook => $task) {
+        $scheduled = wp_next_scheduled($hook);
+        if ($configured && !$scheduled) {
+            wp_schedule_event(time() + $task[0], $task[1], $hook);
+        } elseif (!$configured && $scheduled) {
+            wp_clear_scheduled_hook($hook);
+        }
     }
 }
 add_action('init', 'citlyze_crawler_schedule_events');
@@ -1398,27 +1421,7 @@ function citlyze_crawler_sanitize($input) {
     return $sanitized;
 }
 
-function citlyze_crawler_admin_menu() {
-    add_options_page(
-        __('AI Crawler Tracker by Citlyze', 'citlyze-ai-crawler-tracker'),
-        __('AI Crawler Tracker', 'citlyze-ai-crawler-tracker'),
-        'manage_options',
-        'citlyze-ai-crawler-tracker',
-        'citlyze_crawler_settings_page'
-    );
-}
-add_action('admin_menu', 'citlyze_crawler_admin_menu');
-
-function citlyze_crawler_plugin_action_links($links) {
-    $settings_link = '<a href="' . esc_url(admin_url('options-general.php?page=citlyze-ai-crawler-tracker')) . '">' .
-        esc_html__('Settings', 'citlyze-ai-crawler-tracker') . '</a>';
-    array_unshift($links, $settings_link);
-    return $links;
-}
-add_filter(
-    'plugin_action_links_' . plugin_basename(__FILE__),
-    'citlyze_crawler_plugin_action_links'
-);
+// The admin menu and the plugin-list Settings link live in includes/admin.php.
 
 function citlyze_crawler_privacy_policy_content() {
     if (!function_exists('wp_add_privacy_policy_content')) {
@@ -1429,7 +1432,7 @@ function citlyze_crawler_privacy_policy_content() {
         'citlyze-ai-crawler-tracker'
     ) . '</p>';
     wp_add_privacy_policy_content(
-        __('AI Crawler Tracker by Citlyze', 'citlyze-ai-crawler-tracker'),
+        __('AI Crawler Control by Citlyze', 'citlyze-ai-crawler-tracker'),
         wp_kses_post(wpautop($content, false))
     );
 }
@@ -1505,7 +1508,7 @@ function citlyze_crawler_test_event() {
             'citlyze_crawler_test' => $status,
             '_wpnonce' => wp_create_nonce('citlyze_crawler_test_status'),
         ),
-        admin_url('options-general.php')
+        admin_url('admin.php')
     );
     wp_safe_redirect($url);
     exit;
@@ -1563,8 +1566,9 @@ function citlyze_crawler_settings_page() {
     );
     ?>
     <div class="wrap">
-        <h1><?php echo esc_html__('AI Crawler Tracker by Citlyze', 'citlyze-ai-crawler-tracker'); ?></h1>
-        <?php settings_errors(CITLYZE_CRAWLER_OPTION); ?>
+        <h1><?php echo esc_html__('Connect Citlyze', 'citlyze-ai-crawler-tracker'); ?></h1>
+        <?php settings_errors(); ?>
+        <p><?php echo esc_html__('Connect Citlyze to see which AI crawlers actually visit, confirmed by where each request came from, which AI answers send you visitors, and whether ChatGPT, Gemini and Perplexity cite you. The AI crawler tools in this plugin work without an account.', 'citlyze-ai-crawler-tracker'); ?></p>
         <p><?php echo esc_html__('Paste the tracker URL, key ID, and signing secret from Citlyze → AI Crawlers → Install tracking.', 'citlyze-ai-crawler-tracker'); ?></p>
         <?php if ($page_cache !== '') : ?>
             <div class="notice notice-warning inline"><p><?php
@@ -1575,7 +1579,7 @@ function citlyze_crawler_settings_page() {
                 ));
             ?></p></div>
         <?php endif; ?>
-        <p><?php echo esc_html__('This plugin sees requests that reach WordPress. Redirects done by your web server or CDN, requests your firewall blocks before WordPress loads, and pages served from a full-page cache are not visible to it; the Citlyze Cloudflare Worker or a log upload covers those.', 'citlyze-ai-crawler-tracker'); ?></p>
+        <p><?php echo esc_html__('Tracking sees requests that reach WordPress. Redirects done by your web server or CDN, requests your firewall blocks before WordPress loads, and pages served from a full-page cache are not visible to it; the Citlyze Cloudflare Worker or a log upload covers those.', 'citlyze-ai-crawler-tracker'); ?></p>
         <form method="post" action="options.php">
             <?php settings_fields('citlyze_crawler_group'); ?>
             <table class="form-table" role="presentation">
@@ -1652,6 +1656,11 @@ function citlyze_crawler_settings_page() {
             <?php wp_nonce_field('citlyze_crawler_test_event'); ?>
             <?php submit_button(__('Send test event', 'citlyze-ai-crawler-tracker'), 'secondary', 'submit', false); ?>
         </form>
+        <?php
+        if (function_exists('citlyze_admin_footer')) {
+            citlyze_admin_footer();
+        }
+        ?>
     </div>
     <?php
 }

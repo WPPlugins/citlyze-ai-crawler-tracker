@@ -1,0 +1,379 @@
+<?php
+/**
+ * AI crawler rules for robots.txt.
+ *
+ * The site owner picks a policy (block AI training, block all AI crawlers, or
+ * a custom list) and the plugin appends a clearly marked block of rules to the
+ * robots.txt WordPress serves. Nothing is added until a policy is chosen, and
+ * classic search engine crawlers (Googlebot, Bingbot and the like) can never
+ * be blocked from here: doing so would remove the site from ordinary search.
+ *
+ * Only Disallow groups are written. Crawlers the policy allows get no group of
+ * their own, so they keep following the site's existing "User-agent: *" rules.
+ */
+
+if (!defined('ABSPATH')) {
+    exit;
+}
+
+const CITLYZE_AI_POLICY_OPTION = 'citlyze_ai_crawler_policy';
+const CITLYZE_AI_POLICY_BEGIN = '# BEGIN Citlyze AI crawler rules';
+const CITLYZE_AI_POLICY_END = '# END Citlyze AI crawler rules';
+
+/** Policy modes, in the order the settings screen offers them. */
+function citlyze_ai_policy_modes() {
+    return array('off', 'block-training', 'block-ai', 'custom');
+}
+
+function citlyze_ai_policy_defaults() {
+    return array(
+        'mode' => 'off',
+        'blocked' => array(),
+        'content_signal' => false,
+        'updated_at' => 0,
+    );
+}
+
+/** Registry entries keyed by id. */
+function citlyze_ai_agents_by_id() {
+    static $by_id = null;
+    if ($by_id === null) {
+        $by_id = array();
+        foreach (citlyze_ai_agents() as $agent) {
+            $by_id[$agent['id']] = $agent;
+        }
+    }
+    return $by_id;
+}
+
+/**
+ * Normalise a policy from storage or a request: unknown modes fall back to
+ * off, and the custom list keeps only known ids that are not classic search
+ * engines.
+ */
+function citlyze_ai_policy_sanitize($input) {
+    $input = is_array($input) ? $input : array();
+    $policy = citlyze_ai_policy_defaults();
+    if (isset($input['mode']) && in_array($input['mode'], citlyze_ai_policy_modes(), true)) {
+        $policy['mode'] = $input['mode'];
+    }
+    $agents = citlyze_ai_agents_by_id();
+    if (isset($input['blocked']) && is_array($input['blocked'])) {
+        foreach ($input['blocked'] as $id) {
+            $id = is_string($id) ? sanitize_key($id) : '';
+            if ($id !== '' && isset($agents[$id]) && empty($agents[$id]['web_search']) && !in_array($id, $policy['blocked'], true)) {
+                $policy['blocked'][] = $id;
+            }
+        }
+    }
+    $policy['content_signal'] = !empty($input['content_signal']);
+    $policy['updated_at'] = isset($input['updated_at']) ? max(0, (int) $input['updated_at']) : 0;
+    return $policy;
+}
+
+/** The stored policy, plus the one it replaced (for undo). */
+function citlyze_ai_policy_state() {
+    $stored = get_option(CITLYZE_AI_POLICY_OPTION);
+    $stored = is_array($stored) ? $stored : array();
+    return array(
+        'policy' => citlyze_ai_policy_sanitize(isset($stored['policy']) ? $stored['policy'] : array()),
+        'previous' => isset($stored['previous']) && is_array($stored['previous'])
+            ? citlyze_ai_policy_sanitize($stored['previous'])
+            : null,
+    );
+}
+
+/**
+ * While the settings screen previews a policy, the robots.txt filter uses the
+ * previewed policy instead of the saved one. Passing null restores the saved
+ * policy.
+ */
+function citlyze_ai_policy_override($policy = null, $set = false) {
+    static $override = null;
+    if ($set) {
+        $override = $policy === null ? null : citlyze_ai_policy_sanitize($policy);
+    }
+    return $override;
+}
+
+function citlyze_ai_policy_active() {
+    $override = citlyze_ai_policy_override();
+    if ($override !== null) {
+        return $override;
+    }
+    $state = citlyze_ai_policy_state();
+    return $state['policy'];
+}
+
+function citlyze_ai_policy_save($policy) {
+    $state = citlyze_ai_policy_state();
+    $policy = citlyze_ai_policy_sanitize($policy);
+    $policy['updated_at'] = time();
+    update_option(CITLYZE_AI_POLICY_OPTION, array('policy' => $policy, 'previous' => $state['policy']), false);
+    return citlyze_ai_policy_state();
+}
+
+/** Swap the saved policy with the one it replaced. */
+function citlyze_ai_policy_undo() {
+    $state = citlyze_ai_policy_state();
+    if ($state['previous'] === null) {
+        return $state;
+    }
+    update_option(CITLYZE_AI_POLICY_OPTION, array('policy' => $state['previous'], 'previous' => $state['policy']), false);
+    return citlyze_ai_policy_state();
+}
+
+/** Ids of the crawlers a policy blocks, in registry order. */
+function citlyze_ai_policy_blocked_ids($policy) {
+    $policy = citlyze_ai_policy_sanitize($policy);
+    $ids = array();
+    foreach (citlyze_ai_agents() as $agent) {
+        if (!empty($agent['web_search'])) {
+            continue;
+        }
+        $blocked = false;
+        if ($policy['mode'] === 'block-training') {
+            $blocked = $agent['category'] === 'training';
+        } elseif ($policy['mode'] === 'block-ai') {
+            $blocked = true;
+        } elseif ($policy['mode'] === 'custom') {
+            $blocked = in_array($agent['id'], $policy['blocked'], true);
+        }
+        if ($blocked) {
+            $ids[] = $agent['id'];
+        }
+    }
+    return $ids;
+}
+
+/**
+ * The Content-Signal declaration for a policy, or '' when there is nothing to
+ * declare. Only refusals are stated: "ai-train=no" once every training crawler
+ * is blocked, and "ai-input=no" once every AI answer crawler is. search=yes
+ * always, because classic search is never blocked from here.
+ */
+function citlyze_ai_policy_content_signal($policy) {
+    $policy = citlyze_ai_policy_sanitize($policy);
+    if (!$policy['content_signal']) {
+        return '';
+    }
+    $blocked = citlyze_ai_policy_blocked_ids($policy);
+    $all_training = true;
+    $all_answers = true;
+    $any_answers = false;
+    foreach (citlyze_ai_agents() as $agent) {
+        if (!empty($agent['web_search'])) {
+            continue;
+        }
+        $is_blocked = in_array($agent['id'], $blocked, true);
+        if ($agent['category'] === 'training' && !$is_blocked) {
+            $all_training = false;
+        }
+        if ($agent['category'] === 'search-index' || $agent['category'] === 'assistant-fetch') {
+            $any_answers = true;
+            if (!$is_blocked) {
+                $all_answers = false;
+            }
+        }
+    }
+    $signals = array();
+    if ($all_training) {
+        $signals[] = 'ai-train=no';
+    }
+    if ($any_answers && $all_answers) {
+        $signals[] = 'ai-input=no';
+    }
+    if (empty($signals)) {
+        return '';
+    }
+    return 'search=yes, ' . implode(', ', $signals);
+}
+
+/**
+ * The marked block of Disallow groups for a policy, or '' when it blocks
+ * nothing. One group per crawler, listing every token that crawler answers
+ * to. The web_search check repeats here on purpose: whatever reaches this
+ * point, a classic search engine token is never written.
+ */
+function citlyze_ai_policy_block($policy) {
+    $blocked = citlyze_ai_policy_blocked_ids($policy);
+    if (empty($blocked)) {
+        return '';
+    }
+    $agents = citlyze_ai_agents_by_id();
+    // The comment is translated text. A line break in a translation would
+    // turn the rest of it into robots.txt directives, so it is kept to one
+    // line whatever the translation says.
+    $note = preg_replace('/[\r\n]+/', ' ', __('Managed in WordPress under Citlyze > AI crawler access.', 'citlyze-ai-crawler-tracker'));
+    $lines = array(
+        CITLYZE_AI_POLICY_BEGIN,
+        '# ' . trim((string) $note),
+    );
+    foreach ($blocked as $id) {
+        if (!isset($agents[$id]) || !empty($agents[$id]['web_search'])) {
+            continue;
+        }
+        foreach ($agents[$id]['tokens'] as $token) {
+            $lines[] = 'User-agent: ' . $token;
+        }
+        $lines[] = 'Disallow: /';
+        $lines[] = '';
+    }
+    if (end($lines) === '') {
+        array_pop($lines);
+    }
+    $lines[] = CITLYZE_AI_POLICY_END;
+    return implode("\n", $lines) . "\n";
+}
+
+/**
+ * Add the Content-Signal line to the first "User-agent: *" group, where
+ * crawlers that read it look for it, or as a group of its own when the file
+ * has none.
+ */
+function citlyze_ai_add_content_signal($output, $signal) {
+    if ($signal === '') {
+        return $output;
+    }
+    $line = 'Content-Signal: ' . $signal;
+    // [ \t] rather than \s: \s would also match the line break, so a blank
+    // line after "User-agent: *" would put the signal outside the group.
+    if (preg_match('/^User-agent:[ \t]*\*[ \t]*(?=\r?$)/mi', $output, $match, PREG_OFFSET_CAPTURE)) {
+        $insert_at = $match[0][1] + strlen($match[0][0]);
+        return substr($output, 0, $insert_at) . "\n" . $line . substr($output, $insert_at);
+    }
+    return rtrim($output, "\n") . "\n\nUser-agent: *\n" . $line . "\n";
+}
+
+/** robots_txt filter: runs last so no other plugin can drop the block. */
+function citlyze_ai_robots_txt($output, $public = true) {
+    $policy = citlyze_ai_policy_active();
+    if ($policy['mode'] === 'off') {
+        return $output;
+    }
+    $output = (string) $output;
+    $output = citlyze_ai_add_content_signal($output, citlyze_ai_policy_content_signal($policy));
+    $block = citlyze_ai_policy_block($policy);
+    if ($block !== '') {
+        $output = rtrim($output, "\n") . "\n\n" . $block;
+    }
+    return $output;
+}
+add_filter('robots_txt', 'citlyze_ai_robots_txt', PHP_INT_MAX - 100, 2);
+
+/**
+ * The robots.txt rules WordPress would serve right now: core's defaults run
+ * through the robots_txt filter, as do_robots() does (rebuilt here because
+ * do_robots() also sends headers). Output printed on do_robotstxt is left
+ * out on purpose: plugins that print there often end the request with exit,
+ * which would end this one too, so they are listed by
+ * citlyze_ai_robots_printers() and the screen reads their output from the
+ * file visitors receive. A physical robots.txt file, a page cache or a CDN
+ * can also change what visitors receive.
+ */
+function citlyze_ai_core_robots_default() {
+    return "User-agent: *\n"
+        . 'Disallow: ' . wp_parse_url(admin_url(), PHP_URL_PATH) . "\n"
+        . 'Allow: ' . wp_parse_url(admin_url('admin-ajax.php'), PHP_URL_PATH) . "\n";
+}
+
+function citlyze_ai_virtual_robots($policy = null) {
+    if ($policy !== null) {
+        citlyze_ai_policy_override($policy, true);
+    }
+    $public = (bool) get_option('blog_public');
+    // Core's own filter, applied exactly as do_robots() applies it.
+    $output = apply_filters('robots_txt', citlyze_ai_core_robots_default(), $public); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound
+    if ($policy !== null) {
+        citlyze_ai_policy_override(null, true);
+    }
+    return $output;
+}
+
+/** A robots.txt file on disk is served by the web server; WordPress never runs. */
+function citlyze_ai_physical_robots() {
+    if (!function_exists('get_home_path')) {
+        require_once ABSPATH . 'wp-admin/includes/file.php';
+    }
+    $file = trailingslashit(get_home_path()) . 'robots.txt';
+    if (!is_file($file) || !is_readable($file)) {
+        return array('exists' => false, 'content' => '', 'truncated' => false);
+    }
+    $limit = 65536;
+    $content = (string) file_get_contents($file, false, null, 0, $limit + 1); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
+    return array(
+        'exists' => true,
+        'content' => substr($content, 0, $limit),
+        'truncated' => strlen($content) > $limit,
+    );
+}
+
+/**
+ * On a subdirectory multisite network only the main site answers /robots.txt,
+ * so a subsite's policy would never be served.
+ */
+function citlyze_ai_is_subdirectory_subsite() {
+    return is_multisite() && !is_subdomain_install() && !is_main_site();
+}
+
+/* --------------------------------- REST --------------------------------- */
+
+function citlyze_ai_policy_rest_permission() {
+    return current_user_can('manage_options');
+}
+
+function citlyze_ai_policy_rest_routes() {
+    register_rest_route('citlyze/v1', '/crawler-policy', array(
+        'methods' => 'POST',
+        'callback' => 'citlyze_ai_policy_rest_save',
+        'permission_callback' => 'citlyze_ai_policy_rest_permission',
+        'args' => array(
+            'mode' => array('type' => 'string', 'enum' => citlyze_ai_policy_modes(), 'required' => true),
+            'blocked' => array('type' => 'array', 'items' => array('type' => 'string'), 'default' => array()),
+            'content_signal' => array('type' => 'boolean', 'default' => false),
+        ),
+    ));
+    register_rest_route('citlyze/v1', '/crawler-policy/undo', array(
+        'methods' => 'POST',
+        'callback' => 'citlyze_ai_policy_rest_undo',
+        'permission_callback' => 'citlyze_ai_policy_rest_permission',
+    ));
+    register_rest_route('citlyze/v1', '/crawler-policy/preview', array(
+        'methods' => 'POST',
+        'callback' => 'citlyze_ai_policy_rest_preview',
+        'permission_callback' => 'citlyze_ai_policy_rest_permission',
+        'args' => array(
+            'mode' => array('type' => 'string', 'enum' => citlyze_ai_policy_modes(), 'required' => true),
+            'blocked' => array('type' => 'array', 'items' => array('type' => 'string'), 'default' => array()),
+            'content_signal' => array('type' => 'boolean', 'default' => false),
+        ),
+    ));
+}
+add_action('rest_api_init', 'citlyze_ai_policy_rest_routes');
+
+function citlyze_ai_policy_from_request($request) {
+    return citlyze_ai_policy_sanitize(array(
+        'mode' => $request->get_param('mode'),
+        'blocked' => $request->get_param('blocked'),
+        'content_signal' => $request->get_param('content_signal'),
+    ));
+}
+
+function citlyze_ai_policy_rest_save($request) {
+    citlyze_ai_policy_save(citlyze_ai_policy_from_request($request));
+    return rest_ensure_response(citlyze_ai_access_state());
+}
+
+function citlyze_ai_policy_rest_undo() {
+    citlyze_ai_policy_undo();
+    return rest_ensure_response(citlyze_ai_access_state());
+}
+
+function citlyze_ai_policy_rest_preview($request) {
+    $policy = citlyze_ai_policy_from_request($request);
+    return rest_ensure_response(array(
+        'virtual_robots' => citlyze_ai_virtual_robots($policy),
+        'block' => citlyze_ai_policy_block($policy),
+        'content_signal' => citlyze_ai_policy_content_signal($policy),
+    ));
+}
