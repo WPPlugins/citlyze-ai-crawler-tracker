@@ -1,9 +1,9 @@
 <?php
 /**
- * Plugin Name: AI Crawler Control by Citlyze – robots.txt & AEO Audit
+ * Plugin Name: AI Crawler Control by Citlyze – robots.txt, llms.txt & AEO Audit
  * Plugin URI: https://citlyze.com/integrations
- * Description: See which AI crawlers can read your site and what blocks the rest, choose AI crawler rules for the whole site or parts of it, check posts for AI answers in the editor, and connect Citlyze to track verified AI crawler visits.
- * Version: 3.1.0
+ * Description: See which AI crawlers can read your site and what blocks the rest, choose AI crawler rules for the whole site or parts of it, get alerted when crawlers get blocked, check posts for AI answers, manage llms.txt, and connect Citlyze to track verified AI crawler visits.
+ * Version: 3.2.0
  * Author: Citlyze
  * Author URI: https://citlyze.com
  * License: GPLv2 or later
@@ -18,7 +18,7 @@ if (!defined('ABSPATH')) {
 }
 
 const CITLYZE_CRAWLER_OPTION = 'citlyze_crawler_tracker_settings';
-const CITLYZE_CRAWLER_VERSION = '3.1.0';
+const CITLYZE_CRAWLER_VERSION = '3.2.0';
 const CITLYZE_CRAWLER_SCHEMA = '3';
 const CITLYZE_CRAWLER_DB_VERSION = '1';
 const CITLYZE_CRAWLER_DB_VERSION_OPTION = 'citlyze_crawler_db_version';

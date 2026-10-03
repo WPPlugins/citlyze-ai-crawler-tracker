@@ -1,14 +1,14 @@
-=== AI Crawler Control by Citlyze – robots.txt & AEO Audit ===
+=== AI Crawler Control by Citlyze – robots.txt, llms.txt & AEO Audit ===
 Contributors: citlyze
-Tags: ai crawlers, robots.txt, gptbot, aeo, ai seo
+Tags: ai crawlers, robots.txt, llms.txt, aeo, gptbot
 Requires at least: 6.4
 Tested up to: 7.1
 Requires PHP: 7.2
-Stable tag: 3.1.0
+Stable tag: 3.2.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
-Control GPTBot, ClaudeBot and PerplexityBot in robots.txt, site-wide or per section, find what blocks ChatGPT search, and check posts for AI answers.
+Control GPTBot, ClaudeBot and PerplexityBot in robots.txt, get alerts when AI search gets blocked, audit posts for AI answers, and manage llms.txt.
 
 == Description ==
 
@@ -25,6 +25,9 @@ Robots.txt is the file AI crawlers check before they read a page, which makes it
 * **Rules for parts of your site.** Keep AI training crawlers, or every AI crawler, out of sections such as /members/ or /downloads/ while the rest of the site stays open. The check marks crawlers kept out of a section as "Limited".
 * **AI readiness in the editor.** A panel in the block editor, or a box in the classic editor, scores each post for AI answers from 0 to 100: crawler access for that exact page, one clear H1, question-shaped headings, short answers under headings, tables and lists, schema markup, and title and meta description. Content checks update as you write; the full score runs after you save. It uses the same scoring as the Citlyze Chrome extension.
 * **AI suggestions, only when you ask.** On WordPress 7.0 and later, with an AI provider set up in WordPress, the editor panel can suggest a question for a heading or draft a short answer under it. You read the suggestion first; nothing changes until you click Insert, and Undo takes it back out.
+* **Keep watching.** Once a day the plugin checks the robots.txt crawlers receive. If something you did not choose starts blocking AI search crawlers, AI assistants or search engines, a notice appears in wp-admin and Site Health reports it. Email alerts are optional.
+* **llms.txt, handled honestly.** Finds the llms.txt your site serves, whatever generates it, and checks it against the llmstxt.org format. If your site has none, the plugin can serve a simple one listing your pages and recent posts. If Yoast SEO, Rank Math or another plugin already generates one, it stays out of the way.
+* **Works with WordPress AI agents.** On WordPress 6.9 and later, AI agents connected through the Abilities API and the WordPress MCP adapter can read your AI crawler access and llms.txt status. They cannot change anything.
 
 Everything above runs inside your WordPress site and your browser, and nothing is sent to Citlyze. AI suggestions are the one exception, and only when you click: they go to the AI provider you set up in WordPress.
 
@@ -54,6 +57,7 @@ A Citlyze account and a site key generated in Citlyze are required for tracking 
 = External services =
 
 The free tools in this plugin make no requests to Citlyze. They read your own site from your browser, such as its robots.txt file and the pages being checked.
+Once a day, the crawler check also requests your site's own robots.txt from your server. Alert emails, if you turn them on, are sent by your site through WordPress's own mail.
 
 AI suggestions in the editor use the AI provider set up in WordPress (WordPress 7.0 and later), and only when an author clicks "Suggest a question" or "Draft a short answer". The heading and up to about 4,000 characters of the text under it then go to that provider through WordPress's AI client, under that provider's terms and privacy policy. Nothing goes to Citlyze. Without an AI provider set up in WordPress, the editor shows no suggestions and sends nothing.
 
@@ -98,9 +102,14 @@ Yes. Under "Parts of your site", add a path such as /members/ and choose whether
 
 From the AI provider set up in WordPress 7.0 and later, such as OpenAI, Anthropic or Google, never from Citlyze. A suggestion is only requested when you click, you see it before anything changes, and Insert adds it as plain text that Undo removes. Without a provider set up in WordPress, the panel shows no suggestions.
 
+= Will the plugin tell me if AI crawlers get blocked later? =
+
+Yes. Once a day it checks the robots.txt crawlers receive. If another plugin, a theme, a file on the server or the "Discourage search engines" setting starts blocking AI search crawlers, AI assistants or search engines, you get a notice in wp-admin, a Site Health result, and, if you turn it on, an email. Rules you chose on the AI crawler access screen never raise an alert.
+
 = Does it work with Yoast SEO, Rank Math and All in One SEO? =
 
 Yes. Their robots.txt rules stay as they are, and the check names them when they block a crawler. The plugin's own rules are added after theirs.
+If one of them already generates llms.txt, this plugin checks that file instead of serving its own.
 
 = My site has a robots.txt file on the server. What happens? =
 
@@ -113,6 +122,10 @@ No. The AI crawler tools work without an account. An account is only needed to t
 = Does the AI readiness score match the Citlyze Chrome extension? =
 
 Yes. The editor panel uses the same checks and scoring as the Citlyze Chrome extension and the free AEO grader on citlyze.com. A published page gets the same score on all three.
+
+= Does llms.txt work? =
+
+No major AI engine has documented reading llms.txt, and public log studies show little evidence that they request it. It costs nothing to have, so the plugin helps you keep a valid one, but robots.txt matters far more: it decides whether AI crawlers can read your site at all. Our read of the evidence: https://citlyze.com/blog/does-llms-txt-work
 
 = Does it slow my site down? =
 
@@ -157,8 +170,18 @@ If a database backup leaks, rotate the site key in Citlyze under AI Crawlers > I
 5. AI readiness in the block editor: the page score, with content checks that update as you write.
 6. AI crawler rules for parts of your site, such as keeping AI training crawlers out of /members/.
 7. AI suggestions in the editor: a question for a heading, shown before anything changes.
+8. llms.txt: the file your site serves, checked against the llmstxt.org format.
+9. Site Health: whether AI crawlers can read your site, checked daily.
+10. The notice when something starts blocking an AI search crawler.
 
 == Changelog ==
+
+= 3.2.0 =
+* New: llms.txt screen. Finds the llms.txt your site serves, whatever generates it, and checks it against the llmstxt.org format.
+* New: serve a simple llms.txt listing your pages and recent posts when your site has none. It steps aside when another plugin or a file provides one.
+* New: read-only abilities for AI agents on WordPress 6.9 and later: list AI crawlers, read AI crawler access, and read the llms.txt status.
+* New: daily crawler check. A notice in wp-admin and a Site Health result when something you did not choose starts blocking AI search crawlers, AI assistants or search engines, or robots.txt stops loading. Optional alert emails.
+* New: an "AI Crawler Control" section under Site Health > Info for support requests.
 
 = 3.1.0 =
 * New: AI readiness panel in the block editor and a box in the classic editor. Scores each post for AI answers with the same checks as the Citlyze Chrome extension.
@@ -203,6 +226,9 @@ If a database backup leaks, rotate the site key in Citlyze under AI Crawlers > I
 * Expanded crawler coverage while separating unconfirmed claims from verified totals.
 
 == Upgrade Notice ==
+
+= 3.2.0 =
+Adds a daily crawler check with Site Health results and optional alert emails, an llms.txt checker and generator that stays out of the way of other llms.txt plugins, and read-only abilities for AI agents.
 
 = 3.1.0 =
 Adds AI readiness scoring to the post editor, AI crawler rules for parts of your site, and AI suggestions from the AI provider set up in WordPress.
