@@ -4,7 +4,7 @@ Tags: ai crawlers, robots.txt, llms.txt, aeo, gptbot
 Requires at least: 6.4
 Tested up to: 7.1
 Requires PHP: 7.2
-Stable tag: 3.2.0
+Stable tag: 3.2.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -63,9 +63,9 @@ AI suggestions in the editor use the AI provider set up in WordPress (WordPress 
 
 The optional Citlyze connection connects to the Citlyze endpoint entered by the site administrator. It requires a Citlyze account and cannot provide tracking without that service.
 
-For a request from a known AI crawler or signed agent, the plugin sends the visitor IP address, user agent, requested path, query string, HTTP status code, HTTP method, the request host, and for redirects the redirect destination (a same-site path, or only the domain for an external destination) and the name of the plugin that issued it. When Web Bot Auth is present, it also sends bounded Signature, Signature-Input, Signature-Agent, and safe original-request metadata so Citlyze can independently verify the signature. When a human visitor arrives from a supported AI answer engine, the plugin sends the referrer URL without its query string. The site key ID, a timestamp, a request signature, and a one-time nonce authenticate each batch. Once a day the plugin also downloads Citlyze's current list of known crawlers, signed with your site key, so newly launched crawlers are recognised without a plugin update.
+For a request from a known AI crawler or signed agent, the plugin sends the visitor IP address, user agent, requested path, query string, HTTP status code, HTTP method, the request host, and for redirects the redirect destination (a same-site path, or only the domain for an external destination) and the name of the plugin that issued it. When Web Bot Auth is present, it also sends bounded Signature, Signature-Input, Signature-Agent, and safe original-request metadata so Citlyze can independently verify the signature. When a human visitor arrives from a supported AI answer engine, the plugin sends the referrer URL without its query string, and the value of the visit's utm_source parameter when it names a supported AI service (for example chatgpt.com). The site key ID, a timestamp, a request signature, and a one-time nonce authenticate each batch. A batch also names the page cache the plugin detected, if any (a caching plugin such as WP Rocket, or a host such as WP Engine), because a page cache answers some requests before the plugin runs. Once a day the plugin also downloads Citlyze's current list of known crawlers, signed with your site key, so newly launched crawlers are recognised without a plugin update.
 
-Data is sent only when the connection is configured and the request carries a recognised crawler user agent, contains bounded Web Bot Auth headers, comes from a supported AI-referrer host, or when an administrator explicitly sends a connection test. Requests are never sent for ordinary human page views, and a human visitor's query string is never sent. Matching requests wait in a table in your WordPress database until delivery, at most one day. Citlyze uses the IP address and signature metadata transiently for verification and does not store them. Referrer URLs are not stored. Citlyze persists aggregate counters, and on plans that include the crawl log it also keeps a per-request record of verified crawler and signed agent visits (time, path, sanitized query string, status code, and redirect destination; never an IP address or user agent) for up to 30 days. Sanitized user-agent samples may be retained in bounded diagnostics for unrecognized bots.
+Data is sent only when the connection is configured and the request carries a recognised crawler user agent, contains bounded Web Bot Auth headers, comes from a supported AI-referrer host, or when an administrator explicitly sends a connection test. Requests are never sent for ordinary human page views, and nothing else from a human visitor's query string is sent. Matching requests wait in a table in your WordPress database until delivery, at most one day. Citlyze uses the IP address and signature metadata transiently for verification and does not store them. Referrer URLs are not stored. Citlyze persists aggregate counters, and on plans that include the crawl log it also keeps a per-request record of verified crawler and signed agent visits (time, path, sanitized query string, status code, and redirect destination; never an IP address or user agent) for up to 30 days. Sanitized user-agent samples may be retained in bounded diagnostics for unrecognized bots.
 
 Service terms: https://citlyze.com/terms-of-service
 
@@ -176,6 +176,18 @@ If a database backup leaks, rotate the site key in Citlyze under AI Crawlers > I
 
 == Changelog ==
 
+= 3.2.1 =
+* Fixed: the access check matches robots.txt rules written with non-ASCII paths, such as /über/.
+* Fixed: a robots.txt rule ending in "$" matches only at the end of a path, in the access check and the daily check.
+* Fixed: Applebot follows your Googlebot rules when no group names it, as Apple documents.
+* Fixed: the daily check no longer warns about blocks that come from your own rules in this plugin.
+* Fixed: the generated llms.txt shows what a logged-out visitor sees, so pages only members or editors can open never end up in it.
+* Fixed: the llms.txt check accepts horizontal rules and plain lists before the first section, and page titles with brackets in links.
+* Fixed: the delivery queue stays within its limit while delivery keeps failing.
+* Fixed: a deprecation notice on PHP 8.4.
+* Improved: the editor check counts words in Chinese and Japanese text.
+* The privacy section now also lists two values a delivery batch carries: the AI service named in a visit's utm_source, and the page cache the plugin detected.
+
 = 3.2.0 =
 * New: llms.txt screen. Finds the llms.txt your site serves, whatever generates it, and checks it against the llmstxt.org format.
 * New: serve a simple llms.txt listing your pages and recent posts when your site has none. It steps aside when another plugin or a file provides one.
@@ -226,6 +238,9 @@ If a database backup leaks, rotate the site key in Citlyze under AI Crawlers > I
 * Expanded crawler coverage while separating unconfirmed claims from verified totals.
 
 == Upgrade Notice ==
+
+= 3.2.1 =
+Fixes how the access check and the daily check read some robots.txt rules, and keeps member-only pages out of the generated llms.txt.
 
 = 3.2.0 =
 Adds a daily crawler check with Site Health results and optional alert emails, an llms.txt checker and generator that stays out of the way of other llms.txt plugins, and read-only abilities for AI agents.

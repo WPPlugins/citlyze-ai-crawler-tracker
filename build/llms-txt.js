@@ -2,7 +2,9 @@
 "use strict";
 (() => {
   var LLMS_TXT_CAP_CHARS = 2e4;
-  var LINK_BULLET = /^-\s+\[([^\]]*)\]\(([^)\s]*)\)\s*(?::\s*(.*))?$/;
+  var LINK_BULLET = /^[-*+]\s+\[((?:\\.|[^\]\\])*)\]\(((?:[^()\s]|\([^()\s]*\))*)\)\s*(?::\s*(.*))?$/;
+  var LIST_ITEM = /^[-*+](?:\s|$)/;
+  var THEMATIC_BREAK = /^(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/;
   function computeVerdict(checks) {
     if (checks.some((check) => check.status === "fail")) return "invalid";
     if (checks.some((check) => check.status === "warn")) return "validWithWarnings";
@@ -62,10 +64,10 @@
         inSection = false;
         continue;
       }
-      if (!trimmed.startsWith("-")) continue;
+      if (!LIST_ITEM.test(trimmed) || THEMATIC_BREAK.test(trimmed)) continue;
       const match = trimmed.match(LINK_BULLET);
       if (!match) {
-        malformed.push(line);
+        if (inSection) malformed.push(line);
         continue;
       }
       linkUrls.push({ url: match[2], line: line.index });
@@ -73,8 +75,8 @@
     }
     checks.push({
       id: "linkFormat",
-      status: malformed.length > 0 ? "fail" : outsideSection.length > 0 ? "warn" : "pass",
-      detail: malformed.length > 0 ? `${malformed.length} bullet${malformed.length === 1 ? "" : "s"} not in \`- [name](url): notes\` form (line${malformed.length === 1 ? "" : "s"} ${malformed.slice(0, 5).map((line) => line.index).join(", ")}).` : outsideSection.length > 0 ? `${outsideSection.length} link bullet${outsideSection.length === 1 ? "" : "s"} outside any \`##\` section (first at line ${outsideSection[0].index}). Links belong under a section heading.` : `${linkUrls.length} link bullet${linkUrls.length === 1 ? "" : "s"}, all well-formed.`
+      status: malformed.length > 0 || outsideSection.length > 0 ? "warn" : "pass",
+      detail: malformed.length > 0 ? `${malformed.length} bullet${malformed.length === 1 ? "" : "s"} in a section not in \`- [name](url): notes\` form (line${malformed.length === 1 ? "" : "s"} ${malformed.slice(0, 5).map((line) => line.index).join(", ")}). Readers skip them; use that form for anything you want followed.` : outsideSection.length > 0 ? `${outsideSection.length} link bullet${outsideSection.length === 1 ? "" : "s"} outside any \`##\` section (first at line ${outsideSection[0].index}). Links belong under a section heading.` : `${linkUrls.length} link bullet${linkUrls.length === 1 ? "" : "s"}, all well-formed.`
     });
     const nonAbsolute = linkUrls.filter((link) => !/^https?:\/\//i.test(link.url));
     checks.push({

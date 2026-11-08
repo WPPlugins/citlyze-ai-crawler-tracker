@@ -3,7 +3,7 @@
  * Plugin Name: AI Crawler Control by Citlyze – robots.txt, llms.txt & AEO Audit
  * Plugin URI: https://citlyze.com/integrations
  * Description: See which AI crawlers can read your site and what blocks the rest, choose AI crawler rules for the whole site or parts of it, get alerted when crawlers get blocked, check posts for AI answers, manage llms.txt, and connect Citlyze to track verified AI crawler visits.
- * Version: 3.2.0
+ * Version: 3.2.1
  * Author: Citlyze
  * Author URI: https://citlyze.com
  * License: GPLv2 or later
@@ -18,7 +18,7 @@ if (!defined('ABSPATH')) {
 }
 
 const CITLYZE_CRAWLER_OPTION = 'citlyze_crawler_tracker_settings';
-const CITLYZE_CRAWLER_VERSION = '3.2.0';
+const CITLYZE_CRAWLER_VERSION = '3.2.1';
 const CITLYZE_CRAWLER_SCHEMA = '3';
 const CITLYZE_CRAWLER_DB_VERSION = '1';
 const CITLYZE_CRAWLER_DB_VERSION_OPTION = 'citlyze_crawler_db_version';
@@ -983,12 +983,22 @@ function citlyze_crawler_enqueue($event) {
         return false;
     }
     $table = citlyze_crawler_queue_table();
-    // Bounded: when delivery is failing, keep the newest events.
+    // Bounded: when delivery is failing, keep the newest events. Only rows
+    // not yet in a batch can go; when batches being delivered fill the rest,
+    // this event is the one dropped. The count is what was really removed:
+    // it used to report the whole excess even when fewer rows could go, and
+    // the queue then grew past its cap.
     $count = (int) $wpdb->get_var("SELECT COUNT(*) FROM {$table}"); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
     if ($count >= CITLYZE_CRAWLER_QUEUE_CAP) {
         $excess = $count - CITLYZE_CRAWLER_QUEUE_CAP + 1;
-        $wpdb->query($wpdb->prepare("DELETE FROM {$table} WHERE batch_nonce = '' ORDER BY id ASC LIMIT %d", $excess)); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-        citlyze_crawler_note_dropped($excess);
+        $deleted = (int) $wpdb->query($wpdb->prepare("DELETE FROM {$table} WHERE batch_nonce = '' ORDER BY id ASC LIMIT %d", $excess)); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+        if ($deleted > 0) {
+            citlyze_crawler_note_dropped($deleted);
+        }
+        if ($deleted < $excess) {
+            citlyze_crawler_note_dropped(1);
+            return false;
+        }
     }
     return (bool) $wpdb->insert(
         $table,
@@ -1446,7 +1456,7 @@ function citlyze_crawler_secret_admin_notice() {
     if (!empty($settings['site_key_enc']) && citlyze_crawler_decrypt_signing_key($settings['site_key_enc']) === false) {
         ?>
         <div class="notice notice-error is-dismissible"><p><?php
-            echo esc_html__('Signing secret unreadable — please re-paste it. Tracking is paused until it is replaced.', 'citlyze-ai-crawler-tracker');
+            echo esc_html__('Signing secret unreadable. Paste it again: tracking is paused until it is replaced.', 'citlyze-ai-crawler-tracker');
         ?></p></div>
         <?php
     }
@@ -1524,13 +1534,13 @@ function citlyze_crawler_test_status_notice() {
     }
     $status = sanitize_key(wp_unslash($_GET['citlyze_crawler_test']));
     if ($status === 'connected') {
-        add_settings_error(CITLYZE_CRAWLER_OPTION, 'citlyze_crawler_test_ok', __('Connected — signature accepted.', 'citlyze-ai-crawler-tracker'), 'success');
+        add_settings_error(CITLYZE_CRAWLER_OPTION, 'citlyze_crawler_test_ok', __('Connected: signature accepted.', 'citlyze-ai-crawler-tracker'), 'success');
     } elseif ($status === 'rejected') {
-        add_settings_error(CITLYZE_CRAWLER_OPTION, 'citlyze_crawler_test_rejected', __('Rejected — check the key ID and signing secret.', 'citlyze-ai-crawler-tracker'), 'error');
+        add_settings_error(CITLYZE_CRAWLER_OPTION, 'citlyze_crawler_test_rejected', __('Rejected: check the key ID and signing secret.', 'citlyze-ai-crawler-tracker'), 'error');
     } elseif ($status === 'unreachable') {
-        add_settings_error(CITLYZE_CRAWLER_OPTION, 'citlyze_crawler_test_unreachable', __('Unreachable — check the endpoint URL and outbound HTTP access.', 'citlyze-ai-crawler-tracker'), 'error');
+        add_settings_error(CITLYZE_CRAWLER_OPTION, 'citlyze_crawler_test_unreachable', __('Unreachable: check the endpoint URL and outbound HTTP access.', 'citlyze-ai-crawler-tracker'), 'error');
     } elseif ($status === 'no_key') {
-        add_settings_error(CITLYZE_CRAWLER_OPTION, 'citlyze_crawler_test_no_key', __('No signing secret saved — paste the secret and save before testing.', 'citlyze-ai-crawler-tracker'), 'error');
+        add_settings_error(CITLYZE_CRAWLER_OPTION, 'citlyze_crawler_test_no_key', __('No signing secret saved. Paste the secret and save before testing.', 'citlyze-ai-crawler-tracker'), 'error');
     }
 }
 

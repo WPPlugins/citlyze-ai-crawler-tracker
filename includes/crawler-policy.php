@@ -250,38 +250,79 @@ function citlyze_ai_robots_parse($content) {
 }
 
 /**
- * The groups a token follows, chosen as evaluateRobots() in audit-core
- * chooses them: the groups naming it most specifically (a group's name
- * matches when the token contains it), else the "*" groups. Returns them
- * with the length of the winning name, 0 for "*".
+ * The groups naming a token most specifically (a group's name matches when
+ * the token contains it), with the length of the winning name. Length 0 and
+ * no groups when no group names the token.
  */
-function citlyze_ai_robots_groups_for($groups, $token) {
+function citlyze_ai_robots_named_groups($groups, $token) {
     $token = strtolower($token);
-    $matching = array();
+    $named = array();
     $longest = 0;
     foreach ($groups as $group) {
-        $best = -1;
-        $wildcard = false;
+        $best = 0;
         foreach ($group['agents'] as $agent) {
-            if ($agent === '*') {
-                $wildcard = true;
-                $best = max($best, 0);
-            } elseif ($agent === '' || strpos($token, $agent) !== false) {
+            if ($agent !== '*' && $agent !== '' && strpos($token, $agent) !== false) {
                 $best = max($best, strlen($agent));
             }
         }
-        if ($best >= 0) {
-            $matching[] = array('group' => $group, 'best' => $best, 'wildcard' => $wildcard);
+        if ($best > 0) {
+            $named[] = array('group' => $group, 'best' => $best);
             $longest = max($longest, $best);
         }
     }
     $selected = array();
-    foreach ($matching as $entry) {
-        if ($longest > 0 ? $entry['best'] === $longest : $entry['wildcard']) {
+    foreach ($named as $entry) {
+        if ($entry['best'] === $longest) {
             $selected[] = $entry['group'];
         }
     }
     return array('length' => $longest, 'groups' => $selected);
+}
+
+/**
+ * Tokens whose group a crawler follows when no group names it, as its
+ * operator documents: Applebot follows the Googlebot group.
+ */
+function citlyze_ai_robots_fallback_tokens($token) {
+    $token = strtolower($token);
+    foreach (citlyze_ai_agents() as $agent) {
+        if (empty($agent['robots_fallback'])) {
+            continue;
+        }
+        foreach ($agent['tokens'] as $candidate) {
+            if (strtolower($candidate) === $token) {
+                return $agent['robots_fallback'];
+            }
+        }
+    }
+    return array();
+}
+
+/**
+ * The groups a token follows, chosen as evaluateRobots() in audit-core
+ * chooses them: the groups naming it most specifically (a group's name
+ * matches when the token contains it), else the groups naming a token it
+ * falls back to (Applebot follows Googlebot), else the "*" groups. Returns
+ * them with the length of the winning name, 0 for a fallback or "*".
+ */
+function citlyze_ai_robots_groups_for($groups, $token) {
+    $named = citlyze_ai_robots_named_groups($groups, $token);
+    if ($named['length'] > 0) {
+        return $named;
+    }
+    foreach (citlyze_ai_robots_fallback_tokens($token) as $fallback) {
+        $followed = citlyze_ai_robots_named_groups($groups, $fallback);
+        if ($followed['length'] > 0) {
+            return array('length' => 0, 'groups' => $followed['groups'], 'fallback' => strtolower($fallback));
+        }
+    }
+    $selected = array();
+    foreach ($groups as $group) {
+        if (in_array('*', $group['agents'], true)) {
+            $selected[] = $group;
+        }
+    }
+    return array('length' => 0, 'groups' => $selected);
 }
 
 /**

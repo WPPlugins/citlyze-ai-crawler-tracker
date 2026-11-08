@@ -1,13 +1,97 @@
 /* AI Crawler Control by Citlyze. Built from the plugin's TypeScript sources; unminified on purpose. */
 "use strict";
 (() => {
+  var INLINE_TAGS = /* @__PURE__ */ new Set([
+    "abbr",
+    "b",
+    "bdi",
+    "bdo",
+    "cite",
+    "code",
+    "data",
+    "del",
+    "dfn",
+    "em",
+    "font",
+    "i",
+    "ins",
+    "kbd",
+    "mark",
+    "q",
+    "s",
+    "samp",
+    "small",
+    "span",
+    "strike",
+    "strong",
+    "sub",
+    "sup",
+    "time",
+    "tt",
+    "u",
+    "var",
+    "wbr"
+  ]);
+  var SKIPPED_TAGS = /* @__PURE__ */ new Set(["script", "style", "noscript", "template"]);
+  function visit(node) {
+    if (typeof node !== "object" || node === null) return { kind: "skip" };
+    if ("ownerDocument" in node) {
+      const dom = node;
+      if (dom.nodeType === 3 || dom.nodeType === 4) return { kind: "text", text: dom.nodeValue ?? "" };
+      if (dom.nodeType === 1) {
+        return { kind: "element", name: dom.nodeName.toLowerCase(), children: dom.childNodes };
+      }
+      if (dom.nodeType === 9 || dom.nodeType === 11) {
+        return { kind: "container", name: "", children: dom.childNodes };
+      }
+      return { kind: "skip" };
+    }
+    const tree = node;
+    if (tree.type === "text") return { kind: "text", text: tree.data ?? "" };
+    if (tree.type === "tag" || tree.type === "script" || tree.type === "style") {
+      return { kind: "element", name: (tree.name ?? "").toLowerCase(), children: tree.children ?? [] };
+    }
+    if (tree.type === "root" || tree.type === "cdata") {
+      return { kind: "container", name: "", children: tree.children ?? [] };
+    }
+    return { kind: "skip" };
+  }
+  var TEXT_BREAK = /* @__PURE__ */ Symbol("text-break");
+  function readableText(node) {
+    const parts = [];
+    const stack = node ? [node] : [];
+    while (stack.length > 0) {
+      const current = stack.pop();
+      if (current === TEXT_BREAK) {
+        parts.push(" ");
+        continue;
+      }
+      const seen = visit(current);
+      if (seen.kind === "skip") continue;
+      if (seen.kind === "text") {
+        parts.push(seen.text);
+        continue;
+      }
+      if (SKIPPED_TAGS.has(seen.name)) continue;
+      const breaks = seen.kind === "element" && !INLINE_TAGS.has(seen.name);
+      if (breaks) stack.push(TEXT_BREAK);
+      for (let index = seen.children.length - 1; index >= 0; index -= 1) {
+        stack.push(seen.children[index]);
+      }
+      if (breaks) stack.push(TEXT_BREAK);
+    }
+    return parts.join("").replace(/\s+/g, " ").trim();
+  }
+
   var ANSWER_MIN_WORDS = 25;
   var ANSWER_MAX_WORDS = 90;
+  var CJK_TEXT = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\u3000-\u303f\uff00-\uffef]/gu;
+  var CJK_LETTER = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/gu;
   function words(value) {
-    return value.split(/\s+/).filter(Boolean).length;
-  }
-  function collapse(value) {
-    return (value ?? "").replace(/\s+/g, " ").trim();
+    const cjkLetters = value.match(CJK_LETTER)?.length ?? 0;
+    if (cjkLetters === 0) return value.split(/\s+/).filter(Boolean).length;
+    const rest = value.replace(CJK_TEXT, " ").split(/\s+/).filter((token) => /[\p{L}\p{N}]/u.test(token)).length;
+    return rest + Math.ceil(cjkLetters / 2);
   }
   var LD_TYPE_RE = /"@type"\s*:\s*("[^"]*"|\[[^\]]*\])/g;
   function ldTypeValues(jsonText) {
@@ -30,8 +114,8 @@
     for (const el of root.querySelectorAll("script, style, noscript")) {
       el.remove();
     }
-    const h1s = [...root.querySelectorAll("h1")].map((el) => collapse(el.textContent)).filter(Boolean);
-    const subheadings = [...root.querySelectorAll("h2, h3")].map((el) => collapse(el.textContent)).filter(Boolean);
+    const h1s = [...root.querySelectorAll("h1")].map((el) => readableText(el)).filter(Boolean);
+    const subheadings = [...root.querySelectorAll("h2, h3")].map((el) => readableText(el)).filter(Boolean);
     let answerBlocks = 0;
     let awaitingAnswer = false;
     for (const el of root.querySelectorAll("h2, h3, p")) {
@@ -42,12 +126,20 @@
       }
       if (!awaitingAnswer) continue;
       awaitingAnswer = false;
-      const count = words(collapse(el.textContent));
+      const count = words(readableText(el));
       if (count >= ANSWER_MIN_WORDS && count <= ANSWER_MAX_WORDS) answerBlocks += 1;
     }
-    const title = collapse(root.querySelector("title")?.textContent);
-    const metaDescription = (root.querySelector('meta[name="description"]')?.getAttribute("content") ?? "").trim();
-    const robotsMeta = (root.querySelector('meta[name="robots"]')?.getAttribute("content") ?? "").toLowerCase();
+    const title = readableText(root.querySelector("title"));
+    const metaContent = (name) => {
+      for (const meta of Array.from(root.querySelectorAll("meta"))) {
+        if ((meta.getAttribute("name") ?? "").trim().toLowerCase() === name) {
+          return meta.getAttribute("content") ?? "";
+        }
+      }
+      return "";
+    };
+    const metaDescription = metaContent("description").trim();
+    const robotsMeta = metaContent("robots").toLowerCase();
     const body = root.querySelector("body");
     return {
       title,
@@ -59,7 +151,7 @@
       ldTypes: [...ldTypes],
       tables: root.querySelectorAll("table").length,
       listItems: root.querySelectorAll("ul li, ol li").length,
-      wordCount: words(collapse(body?.textContent))
+      wordCount: words(readableText(body))
     };
   }
 
@@ -263,6 +355,9 @@
       category: "search-index",
       webSearch: true,
       robotsUserAgents: ["Applebot"],
+      // Apple: "If robots instructions don't mention Applebot but mention
+      // Googlebot, the Apple robot will follow Googlebot instructions."
+      robotsFallbackTokens: ["Googlebot"],
       requestUserAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Applebot/0.1"
     },
     {
@@ -504,6 +599,56 @@
       requestUserAgent: "Mozilla/5.0 (compatible; Yeti/1.1; +http://naver.me/bot)"
     }
   ];
+  var FALLBACKS_BY_TOKEN = new Map(
+    AI_CRAWLER_AGENTS.flatMap(
+      (agent) => agent.robotsFallbackTokens ? agent.robotsUserAgents.map((token) => [token.toLowerCase(), agent.robotsFallbackTokens]) : []
+    )
+  );
+  function robotsProductToken(token) {
+    return token.split("/")[0]?.trim() || token;
+  }
+  function robotsFallbackTokens(token) {
+    return FALLBACKS_BY_TOKEN.get(token.toLowerCase()) ?? [];
+  }
+
+  function normalizeRobotsPath(value) {
+    return value.replace(/%[0-9a-f]{2}/gi, (escape) => escape.toUpperCase()).replace(/[^\x00-\x7F]+/gu, (text) => {
+      try {
+        return encodeURIComponent(text);
+      } catch {
+        return text;
+      }
+    });
+  }
+  function rulePatternMatches(pathnameWithSearch, pattern) {
+    if (!pattern) return true;
+    pathnameWithSearch = normalizeRobotsPath(pathnameWithSearch);
+    pattern = normalizeRobotsPath(pattern);
+    const anchored = pattern.endsWith("$");
+    const core = anchored ? pattern.slice(0, -1) : pattern;
+    if (!core) return pathnameWithSearch === "";
+    if (!core.includes("*")) {
+      return anchored ? pathnameWithSearch === core : pathnameWithSearch.startsWith(core);
+    }
+    const parts = core.split("*").filter(Boolean);
+    let cursor = 0;
+    if (!core.startsWith("*")) {
+      const first = parts.shift();
+      if (first && !pathnameWithSearch.startsWith(first)) return false;
+      cursor = first?.length ?? 0;
+    }
+    const tail = anchored && !core.endsWith("*") ? parts.pop() : void 0;
+    for (const part of parts) {
+      const index = pathnameWithSearch.indexOf(part, cursor);
+      if (index < 0) return false;
+      cursor = index + part.length;
+    }
+    if (tail !== void 0) {
+      return pathnameWithSearch.endsWith(tail) && pathnameWithSearch.length - tail.length >= cursor;
+    }
+    if (!anchored || core.endsWith("*")) return true;
+    return cursor === pathnameWithSearch.length;
+  }
 
   var QUESTION_STARTERS = [
     "how",
@@ -535,7 +680,7 @@
   function isQuestion(heading) {
     const text = heading.trim().toLowerCase();
     if (!text) return false;
-    if (text.endsWith("?")) return true;
+    if (/[?？؟]$/.test(text)) return true;
     const first = text.split(/\s+/)[0]?.replace(/[^a-z]/g, "") ?? "";
     return QUESTION_STARTERS.includes(first);
   }
@@ -566,30 +711,20 @@
         current.rules.push({ allow: field === "allow", pattern: value });
       }
     }
-    const lowerToken = token.toLowerCase();
-    const specific = groups.filter((group) => group.agents.includes(lowerToken));
-    const applicable = specific.length > 0 ? specific : groups.filter((g) => g.agents.includes("*"));
+    const naming = (name) => groups.filter((group) => group.agents.includes(robotsProductToken(name).toLowerCase()));
+    let applicable = naming(token);
+    for (const fallback of robotsFallbackTokens(token)) {
+      if (applicable.length > 0) break;
+      applicable = naming(fallback);
+    }
+    if (applicable.length === 0) applicable = groups.filter((g) => g.agents.includes("*"));
     if (applicable.length === 0) return false;
     let best = null;
     for (const group of applicable) {
       for (const rule of group.rules) {
         if (rule.pattern === "") continue;
-        const wildcards = (rule.pattern.match(/\*/g) ?? []).length;
-        let matches = false;
-        if (wildcards === 0 && !rule.pattern.endsWith("$")) {
-          matches = path.startsWith(rule.pattern);
-        } else if (rule.pattern.length <= 256 && wildcards <= 5) {
-          const escaped = rule.pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\\\$$/, "$");
-          try {
-            matches = new RegExp(`^${escaped}`).test(path);
-          } catch {
-            matches = path.startsWith(rule.pattern);
-          }
-        } else {
-          matches = path.startsWith(rule.pattern.split("*")[0]);
-        }
-        if (!matches) continue;
-        if (!best || rule.pattern.length > best.length) {
+        if (!rulePatternMatches(path, rule.pattern)) continue;
+        if (!best || rule.pattern.length > best.length || rule.pattern.length === best.length && rule.allow && !best.allow) {
           best = { allow: rule.allow, length: rule.pattern.length };
         }
       }
@@ -605,15 +740,25 @@
     const robotsText = robotsTxt ?? "";
     const blocked = robotsText ? RETRIEVAL_TOKENS.filter((token) => isBlocked(robotsText, token, pathname)) : [];
     const uniqueBlocked = [...new Set(blocked)];
-    checks.push({
-      id: "crawlerAccess",
-      status: uniqueBlocked.length === 0 ? "pass" : "fail",
-      points: uniqueBlocked.length === 0 ? 25 : 0,
-      max: 25,
-      detail: uniqueBlocked.length === 0 ? robotsText ? "No retrieval agents are blocked for this path." : "No robots.txt found, so nothing is blocked." : `Blocked in robots.txt: ${uniqueBlocked.slice(0, 4).join(", ")}`
-    });
+    if (input.robotsUnreachable && !robotsText) {
+      checks.push({
+        id: "crawlerAccess",
+        status: "fail",
+        points: 0,
+        max: 25,
+        detail: "robots.txt did not answer or returned a server error. Crawlers treat that as a full block until it recovers."
+      });
+    } else {
+      checks.push({
+        id: "crawlerAccess",
+        status: uniqueBlocked.length === 0 ? "pass" : "fail",
+        points: uniqueBlocked.length === 0 ? 25 : 0,
+        max: 25,
+        detail: uniqueBlocked.length === 0 ? robotsText.trim() ? "No retrieval agents are blocked for this path." : "No robots.txt rules found, so nothing is blocked." : `Blocked in robots.txt: ${uniqueBlocked.slice(0, 4).join(", ")}`
+      });
+    }
     const headerNoindex = (input.xRobotsTag ?? "").toLowerCase().includes("noindex");
-    const metaNoindex = facts.robotsMeta.includes("noindex");
+    const metaNoindex = /\b(noindex|none)\b/.test(facts.robotsMeta);
     const errorStatus = httpStatus !== null && httpStatus >= 400;
     const noindex = metaNoindex || headerNoindex || errorStatus;
     checks.push({
@@ -694,6 +839,8 @@
     };
   }
 
+  var PAGE_HTML_MAX_BYTES = 2 * 1024 * 1024;
+
   var { __, _n, sprintf } = wp.i18n;
 
   var CHECK_COPY = {
@@ -737,7 +884,11 @@
         const h1s = context.facts.h1s;
         if (h1s.length === 0) return __("No H1 heading found.", "citlyze-ai-crawler-tracker");
         if (h1s.length > 1) {
-          return sprintf(__("%d H1 headings found. Use one.", "citlyze-ai-crawler-tracker"), h1s.length);
+          return sprintf(
+            // translators: %d: number of H1 headings on the page (two or more).
+            _n("%d H1 heading found. Use one.", "%d H1 headings found. Use one.", h1s.length, "citlyze-ai-crawler-tracker"),
+            h1s.length
+          );
         }
         if (words(h1s[0]) < 3) {
           return __("The H1 is very short.", "citlyze-ai-crawler-tracker");

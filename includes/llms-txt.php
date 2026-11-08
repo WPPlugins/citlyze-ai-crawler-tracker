@@ -322,7 +322,18 @@ function citlyze_llms_cached() {
     if (is_string($cached) && $cached !== '') {
         return $cached;
     }
-    $document = citlyze_llms_build();
+    // Built as a logged-out visitor. The queries keep other plugins' filters
+    // on (so a translation plugin can pick the language), and a membership
+    // plugin filters by who is asking: a member or an editor who happened to
+    // load /llms.txt first left their view of the site in the cache, served to
+    // everyone for the next 12 hours.
+    $previous_user = get_current_user_id();
+    wp_set_current_user(0);
+    try {
+        $document = citlyze_llms_build();
+    } finally {
+        wp_set_current_user($previous_user);
+    }
     set_transient(CITLYZE_LLMS_CACHE, $document, 12 * HOUR_IN_SECONDS);
     return $document;
 }

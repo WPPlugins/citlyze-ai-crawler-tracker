@@ -70,12 +70,22 @@ function citlyze_monitor_rule_matches($path, $pattern) {
         }
         $cursor = strlen($first);
     }
+    // With `$`, the last literal must sit at the very end. Matching it at its
+    // first occurrence missed `/a.php.php` for `/*.php$`.
+    $tail = null;
+    if ($anchored && substr($core, -1) !== '*' && count($parts) > 0) {
+        $tail = array_pop($parts);
+    }
     foreach ($parts as $part) {
         $index = strpos($path, $part, $cursor);
         if ($index === false) {
             return false;
         }
         $cursor = $index + strlen($part);
+    }
+    if ($tail !== null) {
+        $start = strlen($path) - strlen($tail);
+        return $start >= $cursor && substr($path, $start) === $tail;
     }
     if (!$anchored || substr($core, -1) === '*') {
         return true;
@@ -207,10 +217,26 @@ function citlyze_monitor_blocked_ids($text, $path) {
     return $blocked;
 }
 
+/**
+ * Crawlers the owner's own choices keep off the path: the ones the policy
+ * names, plus any the plugin's block catches beyond them. A group the owner
+ * wrote for Diffbot also matches Diffbot-User by name, and a section rule can
+ * reach the home page; neither is a reason to raise an alert.
+ */
+function citlyze_monitor_owner_ids($policy, $text, $path, $blocked) {
+    $without_block = citlyze_monitor_blocked_ids(citlyze_ai_policy_strip_block($text), $path);
+    return array_values(array_unique(array_merge(
+        citlyze_ai_policy_blocked_ids($policy),
+        array_diff($blocked, $without_block)
+    )));
+}
+
 /** How things stand right now. */
 function citlyze_monitor_snapshot() {
     $robots = citlyze_monitor_served_robots();
     $policy = citlyze_ai_policy_active();
+    $path = citlyze_monitor_home_path();
+    $blocked = citlyze_monitor_blocked_ids($robots['text'], $path);
     return array(
         'checked_at' => time(),
         'source' => $robots['source'],
@@ -219,9 +245,9 @@ function citlyze_monitor_snapshot() {
         'discouraged' => (string) get_option('blog_public') === '0',
         'permalinks' => (bool) get_option('permalink_structure'),
         'policy_mode' => $policy['mode'],
-        'blocked' => citlyze_monitor_blocked_ids($robots['text'], citlyze_monitor_home_path()),
+        'blocked' => $blocked,
         // Chosen on our screen: never a reason to raise an alert.
-        'owner' => citlyze_ai_policy_blocked_ids($policy),
+        'owner' => citlyze_monitor_owner_ids($policy, $robots['text'], $path, $blocked),
     );
 }
 

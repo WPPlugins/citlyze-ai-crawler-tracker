@@ -123,7 +123,9 @@ function citlyze_ai_file_source($file) {
 function citlyze_ai_callback_source($callback) {
     try {
         if (is_string($callback) && strpos($callback, '::') !== false) {
-            $reflection = new ReflectionMethod($callback);
+            // Two arguments: the one-string form is deprecated in PHP 8.4.
+            $parts = explode('::', $callback, 2);
+            $reflection = new ReflectionMethod($parts[0], $parts[1]);
         } elseif (is_array($callback) && count($callback) === 2) {
             $reflection = new ReflectionMethod($callback[0], $callback[1]);
         } elseif ($callback instanceof Closure || is_string($callback)) {

@@ -201,6 +201,9 @@
       category: "search-index",
       webSearch: true,
       robotsUserAgents: ["Applebot"],
+      // Apple: "If robots instructions don't mention Applebot but mention
+      // Googlebot, the Apple robot will follow Googlebot instructions."
+      robotsFallbackTokens: ["Googlebot"],
       requestUserAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Applebot/0.1"
     },
     {
@@ -442,10 +445,14 @@
       requestUserAgent: "Mozilla/5.0 (compatible; Yeti/1.1; +http://naver.me/bot)"
     }
   ];
-
-  var RETRIEVAL_TOKENS = AI_CRAWLER_AGENTS.filter(
-    (agent) => agent.category === "search-index" || agent.category === "assistant-fetch"
-  ).flatMap((agent) => agent.robotsUserAgents);
+  var FALLBACKS_BY_TOKEN = new Map(
+    AI_CRAWLER_AGENTS.flatMap(
+      (agent) => agent.robotsFallbackTokens ? agent.robotsUserAgents.map((token) => [token.toLowerCase(), agent.robotsFallbackTokens]) : []
+    )
+  );
+  function robotsFallbackTokens(token) {
+    return FALLBACKS_BY_TOKEN.get(token.toLowerCase()) ?? [];
+  }
 
   function stripComment(line) {
     const hashIndex = line.indexOf("#");
@@ -505,8 +512,19 @@
     if (groupAgent === "*") return true;
     return userAgent.toLowerCase().includes(groupAgent.toLowerCase());
   }
+  function normalizeRobotsPath(value) {
+    return value.replace(/%[0-9a-f]{2}/gi, (escape) => escape.toUpperCase()).replace(/[^\x00-\x7F]+/gu, (text) => {
+      try {
+        return encodeURIComponent(text);
+      } catch {
+        return text;
+      }
+    });
+  }
   function rulePatternMatches(pathnameWithSearch, pattern) {
     if (!pattern) return true;
+    pathnameWithSearch = normalizeRobotsPath(pathnameWithSearch);
+    pattern = normalizeRobotsPath(pattern);
     const anchored = pattern.endsWith("$");
     const core = anchored ? pattern.slice(0, -1) : pattern;
     if (!core) return pathnameWithSearch === "";
@@ -520,10 +538,14 @@
       if (first && !pathnameWithSearch.startsWith(first)) return false;
       cursor = first?.length ?? 0;
     }
+    const tail = anchored && !core.endsWith("*") ? parts.pop() : void 0;
     for (const part of parts) {
       const index = pathnameWithSearch.indexOf(part, cursor);
       if (index < 0) return false;
       cursor = index + part.length;
+    }
+    if (tail !== void 0) {
+      return pathnameWithSearch.endsWith(tail) && pathnameWithSearch.length - tail.length >= cursor;
     }
     if (!anchored || core.endsWith("*")) return true;
     return cursor === pathnameWithSearch.length;
@@ -531,7 +553,19 @@
   function pathSpecificity(path) {
     return path.replaceAll("*", "").replace(/\$$/, "").length;
   }
-  function evaluateRobots(robots, targetUrl, userAgent, robotsAvailable) {
+  function namingGroups(robots, userAgent) {
+    const normalized = userAgent.toLowerCase();
+    const named = robots.groups.map((group) => {
+      const lengths = group.agents.filter((agent) => agent !== "*" && agentMatches(agent, normalized)).map((agent) => agent.length);
+      return { group, length: Math.max(0, ...lengths) };
+    }).filter((entry) => entry.length > 0);
+    const longest = Math.max(0, ...named.map((entry) => entry.length));
+    return {
+      longest,
+      groups: named.filter((entry) => entry.length === longest).map((entry) => entry.group)
+    };
+  }
+  function evaluateRobots(robots, targetUrl, userAgent, robotsAvailable, fallbackTokens = robotsFallbackTokens(userAgent)) {
     if (!robotsAvailable) {
       return {
         allowed: true,
@@ -548,27 +582,32 @@
     }
     const parsedUrl = new URL(targetUrl);
     const targetPath = `${parsedUrl.pathname || "/"}${parsedUrl.search}`;
-    const normalizedAgent = userAgent.toLowerCase();
-    const matchingGroups = robots.groups.map((group) => {
-      const matchingAgents = group.agents.filter(
-        (agent) => agentMatches(agent, normalizedAgent)
-      );
-      const bestAgentLength = Math.max(
-        0,
-        ...matchingAgents.map((agent) => agent === "*" ? 0 : agent.length)
-      );
-      return { group, matchingAgents, bestAgentLength };
-    }).filter((group) => group.matchingAgents.length > 0);
-    if (matchingGroups.length === 0) {
+    let source = "specific";
+    let fallbackToken;
+    let selectedGroups = namingGroups(robots, userAgent).groups;
+    if (selectedGroups.length === 0) {
+      for (const candidate of fallbackTokens) {
+        const named = namingGroups(robots, candidate).groups;
+        if (named.length > 0) {
+          selectedGroups = named;
+          source = "fallback";
+          fallbackToken = candidate.toLowerCase();
+          break;
+        }
+      }
+    }
+    if (selectedGroups.length === 0) {
+      selectedGroups = robots.groups.filter((group) => group.agents.includes("*"));
+      source = "wildcard";
+    }
+    if (selectedGroups.length === 0) {
       return {
         allowed: true,
         source: "none",
         userAgent
       };
     }
-    const longest = Math.max(...matchingGroups.map((group) => group.bestAgentLength));
-    const selected = matchingGroups.filter((group) => group.bestAgentLength === longest && longest > 0).map((group) => group.group) ?? [];
-    const selectedGroups = selected.length > 0 ? selected : matchingGroups.filter((group) => group.matchingAgents.includes("*")).map((group) => group.group);
+    const decided = { source, ...fallbackToken ? { fallbackToken } : {} };
     const candidateRules = selectedGroups.flatMap((group) => group.rules);
     const matchedRules = candidateRules.filter((rule) => rulePatternMatches(targetPath, rule.path)).sort((a, b) => {
       const specificity = pathSpecificity(b.path) - pathSpecificity(a.path);
@@ -580,18 +619,22 @@
     if (!match || match.directive === "disallow" && match.path === "") {
       return {
         allowed: true,
-        source: longest > 0 ? "specific" : "wildcard",
+        ...decided,
         userAgent
       };
     }
     return {
       allowed: match.directive === "allow",
-      source: longest > 0 ? "specific" : "wildcard",
+      ...decided,
       userAgent,
       directive: match.directive,
       path: match.path
     };
   }
+
+  var RETRIEVAL_TOKENS = AI_CRAWLER_AGENTS.filter(
+    (agent) => agent.category === "search-index" || agent.category === "assistant-fetch"
+  ).flatMap((agent) => agent.robotsUserAgents);
 
   function evaluateBotAccess(robotsTxt, targetUrl) {
     const available = robotsTxt !== null;
@@ -611,6 +654,8 @@
     });
   }
 
+  var PAGE_HTML_MAX_BYTES = 2 * 1024 * 1024;
+
   var CLOUDFLARE_BEGIN = /^#\s*BEGIN Cloudflare Managed content\s*$/im;
   var CLOUDFLARE_END = /^#\s*END Cloudflare Managed content\s*$/im;
   function groupsOf(text) {
@@ -621,7 +666,7 @@ ${text}` : text;
   }
   function sourcesForMatch(match, sources) {
     if (!match.directive || match.path === void 0) return [];
-    const token = match.userAgent.toLowerCase();
+    const token = (match.source === "fallback" && match.fallbackToken ? match.fallbackToken : match.userAgent).toLowerCase();
     const found = sources.filter(
       (source) => groupsOf(source.text).some((group) => {
         const agentMatches2 = match.source === "wildcard" ? group.agents.includes("*") : group.agents.some((agent) => agent !== "*" && token.includes(agent));

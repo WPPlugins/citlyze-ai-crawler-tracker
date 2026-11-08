@@ -42,7 +42,7 @@ function citlyze_ai_agents() {
         array('id' => 'meta-externalagent', 'name' => 'meta-externalagent', 'organization' => 'Meta', 'category' => 'training', 'tokens' => array('meta-externalagent', 'Meta-ExternalAgent'), 'robots_only' => false, 'web_search' => false),
         array('id' => 'meta-externalfetcher', 'name' => 'Meta-ExternalFetcher', 'organization' => 'Meta', 'category' => 'assistant-fetch', 'tokens' => array('Meta-ExternalFetcher'), 'robots_only' => false, 'web_search' => false),
         array('id' => 'facebookbot', 'name' => 'FacebookBot', 'organization' => 'Meta', 'category' => 'training', 'tokens' => array('FacebookBot'), 'robots_only' => false, 'web_search' => false),
-        array('id' => 'applebot', 'name' => 'Applebot', 'organization' => 'Apple', 'category' => 'search-index', 'tokens' => array('Applebot'), 'robots_only' => false, 'web_search' => true),
+        array('id' => 'applebot', 'name' => 'Applebot', 'organization' => 'Apple', 'category' => 'search-index', 'tokens' => array('Applebot'), 'robots_only' => false, 'robots_fallback' => array('Googlebot'), 'web_search' => true),
         array('id' => 'applebot-extended', 'name' => 'Applebot-Extended', 'organization' => 'Apple', 'category' => 'training', 'tokens' => array('Applebot-Extended'), 'robots_only' => true, 'web_search' => false),
         array('id' => 'amazonbot', 'name' => 'Amazonbot', 'organization' => 'Amazon', 'category' => 'search-index', 'tokens' => array('Amazonbot'), 'robots_only' => false, 'web_search' => false),
         array('id' => 'mistralai-user', 'name' => 'MistralAI-User', 'organization' => 'Mistral AI', 'category' => 'assistant-fetch', 'tokens' => array('MistralAI-User', 'MistralAI-User/1.0'), 'robots_only' => false, 'web_search' => false),
