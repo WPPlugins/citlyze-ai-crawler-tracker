@@ -4,7 +4,7 @@ Tags: ai crawlers, robots.txt, llms.txt, aeo, gptbot
 Requires at least: 6.4
 Tested up to: 7.1
 Requires PHP: 7.2
-Stable tag: 3.2.1
+Stable tag: 3.2.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -35,7 +35,7 @@ Everything above runs inside your WordPress site and your browser, and nothing i
 
 OpenAI, Anthropic, Perplexity and others run separate crawlers for separate jobs. GPTBot collects training data. OAI-SearchBot builds the index ChatGPT search cites. ChatGPT-User fetches a page when someone asks ChatGPT about it. Blocking GPTBot keeps your content out of future model training. Blocking OAI-SearchBot removes you from ChatGPT search answers, which is rarely what a site owner wants.
 
-The "Block AI training, stay in AI search" choice blocks training crawlers only. Google-Extended is a special case: it controls whether Gemini uses your content for training and for grounding answers in the Gemini app and Vertex AI. It has no effect on Google Search, AI Overviews or AI Mode.
+The "Block AI training, stay in AI search" choice blocks training crawlers only, and leaves Google-Extended allowed unless you tick "Also block Google-Extended". Google uses that token for Gemini training and for grounding answers in the Gemini app and Vertex AI, so blocking it also keeps your pages out of those answers. It has no effect on Google Search, AI Overviews or AI Mode.
 
 = Optional: connect Citlyze =
 
@@ -176,6 +176,11 @@ If a database backup leaks, rotate the site key in Citlyze under AI Crawlers > I
 
 == Changelog ==
 
+= 3.2.2 =
+* Changed: "Block AI training, stay in AI search" no longer blocks Google-Extended. Google uses that token for Gemini training and for answers in the Gemini app, so blocking it also kept your pages out of Gemini app answers. To keep blocking it, tick "Also block Google-Extended" under that choice.
+* If you already use that choice, Google-Extended stays blocked after the update until you untick the new box.
+* Changed: the Content-Signal line says ai-train=no once you block every training crawler other than Google-Extended.
+
 = 3.2.1 =
 * Fixed: the access check matches robots.txt rules written with non-ASCII paths, such as /über/.
 * Fixed: a robots.txt rule ending in "$" matches only at the end of a path, in the access check and the daily check.
@@ -238,6 +243,9 @@ If a database backup leaks, rotate the site key in Citlyze under AI Crawlers > I
 * Expanded crawler coverage while separating unconfirmed claims from verified totals.
 
 == Upgrade Notice ==
+
+= 3.2.2 =
+"Block AI training" now leaves Google-Extended allowed, so your pages can appear in Gemini app answers. If you already use it, Google-Extended stays blocked.
 
 = 3.2.1 =
 Fixes how the access check and the daily check read some robots.txt rules, and keeps member-only pages out of the generated llms.txt.

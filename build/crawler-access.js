@@ -876,10 +876,13 @@ ${text}` : text;
     return limited;
   }
 
+  var ANSWER_GROUNDING_IDS = /* @__PURE__ */ new Set(["google-extended"]);
   function blockedIds(policy, agents = AI_CRAWLER_AGENTS) {
     return agents.filter((agent) => {
       if (agent.webSearch) return false;
-      if (policy.mode === "block-training") return agent.category === "training";
+      if (policy.mode === "block-training") {
+        return agent.category === "training" && (policy.block_grounding || !ANSWER_GROUNDING_IDS.has(agent.id));
+      }
       if (policy.mode === "block-ai") return true;
       if (policy.mode === "custom") return policy.blocked.includes(agent.id);
       return false;
@@ -889,7 +892,7 @@ ${text}` : text;
     if (!policy.content_signal) return "";
     const blocked = new Set(blockedIds(policy, agents));
     const eligible = agents.filter((agent) => !agent.webSearch);
-    const training = eligible.filter((agent) => agent.category === "training");
+    const training = eligible.filter((agent) => agent.category === "training" && !ANSWER_GROUNDING_IDS.has(agent.id));
     const answers = eligible.filter(
       (agent) => agent.category === "search-index" || agent.category === "assistant-fetch"
     );
@@ -909,6 +912,7 @@ ${text}` : text;
   function samePolicy(a, b) {
     if (a.mode !== b.mode || a.content_signal !== b.content_signal) return false;
     if (!sameSections(a.sections, b.sections)) return false;
+    if (a.mode === "block-training") return a.block_grounding === b.block_grounding;
     if (a.mode !== "custom") return true;
     const left = [...a.blocked].sort();
     const right = [...b.blocked].sort();
@@ -952,7 +956,12 @@ ${text}` : text;
     }
   }
   function policyPayload(policy, preview = false) {
-    const payload = { mode: policy.mode, blocked: policy.blocked, content_signal: policy.content_signal };
+    const payload = {
+      mode: policy.mode,
+      blocked: policy.blocked,
+      content_signal: policy.content_signal,
+      block_grounding: policy.block_grounding
+    };
     if (!boot.sections) return payload;
     const sections = policy.sections ?? [];
     return { ...payload, sections: preview ? validSections(sections) : sectionsPayload(sections) };
@@ -1254,6 +1263,12 @@ ${text}` : text;
     }
     return /* @__PURE__ */ wp.element.createElement("div", { className: "citlyze-findings" }, items.map((item) => /* @__PURE__ */ wp.element.createElement(Notice, { key: item.key, status: item.status, isDismissible: false }, item.body)));
   }
+  function groundingNote() {
+    return __(
+      "Blocking it also keeps your pages out of Gemini app answers. It has no effect on Google Search.",
+      "citlyze-ai-crawler-tracker"
+    );
+  }
   function modeHelp(mode, hasSections) {
     switch (mode) {
       case "off":
@@ -1288,7 +1303,13 @@ ${text}` : text;
     const sectionsKey = JSON.stringify(boot.sections ? validSections(draft.sections ?? []) : []);
     useEffect(() => {
       setDraft(state.policy);
-    }, [state.policy.mode, state.policy.content_signal, state.policy.blocked.join(","), JSON.stringify(state.policy.sections ?? [])]);
+    }, [
+      state.policy.mode,
+      state.policy.content_signal,
+      state.policy.block_grounding,
+      state.policy.blocked.join(","),
+      JSON.stringify(state.policy.sections ?? [])
+    ]);
     useEffect(() => {
       let cancelled = false;
       const timer = window.setTimeout(() => {
@@ -1302,7 +1323,7 @@ ${text}` : text;
         cancelled = true;
         window.clearTimeout(timer);
       };
-    }, [draft.mode, draft.content_signal, draft.blocked.join(","), sectionsKey]);
+    }, [draft.mode, draft.content_signal, draft.block_grounding, draft.blocked.join(","), sectionsKey]);
     const previewCounts = useMemo(() => {
       if (!preview) return null;
       const text = printed ? `${printed}
@@ -1358,7 +1379,17 @@ ${preview.virtual_robots}` : preview.virtual_robots;
           { label: __("Custom", "citlyze-ai-crawler-tracker"), value: "custom" }
         ]
       }
-    ), /* @__PURE__ */ wp.element.createElement("p", { className: "citlyze-help" }, modeHelp(draft.mode, sectionsPayload(draft.sections ?? []).length > 0)), draft.mode === "custom" ? /* @__PURE__ */ wp.element.createElement("div", { className: "citlyze-custom" }, GROUP_ORDER.map((group) => {
+    ), /* @__PURE__ */ wp.element.createElement("p", { className: "citlyze-help" }, modeHelp(draft.mode, sectionsPayload(draft.sections ?? []).length > 0)), draft.mode === "block-training" ? /* @__PURE__ */ wp.element.createElement(
+      CheckboxControl,
+      {
+        className: "citlyze-grounding",
+        label: __("Also block Google-Extended", "citlyze-ai-crawler-tracker"),
+        help: groundingNote(),
+        checked: draft.block_grounding,
+        onChange: (checked) => setDraft({ ...draft, block_grounding: checked }),
+        __nextHasNoMarginBottom: true
+      }
+    ) : null, draft.mode === "custom" ? /* @__PURE__ */ wp.element.createElement("div", { className: "citlyze-custom" }, GROUP_ORDER.map((group) => {
       const agents = AI_CRAWLER_AGENTS.filter((agent) => groupOf(agent) === group);
       if (agents.length === 0) return null;
       return /* @__PURE__ */ wp.element.createElement("fieldset", { key: group }, /* @__PURE__ */ wp.element.createElement("legend", null, groupTitle(group)), agents.map((agent) => /* @__PURE__ */ wp.element.createElement(
@@ -1366,6 +1397,7 @@ ${preview.virtual_robots}` : preview.virtual_robots;
         {
           key: agent.id,
           label: `${agent.name} (${agent.organization})`,
+          help: ANSWER_GROUNDING_IDS.has(agent.id) ? groundingNote() : void 0,
           checked: draftBlocked.has(agent.id),
           disabled: Boolean(agent.webSearch),
           onChange: (checked) => toggleAgent(agent, checked),

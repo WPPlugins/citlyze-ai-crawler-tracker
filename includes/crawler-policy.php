@@ -12,6 +12,11 @@
  * their own, so they keep following the site's existing "User-agent: *" rules.
  * When the sections module is loaded, a policy can also close parts of the
  * site to some crawlers (see includes/sections.php).
+ *
+ * "Block AI training" leaves Google-Extended allowed unless the owner ticks
+ * the box for it: Google uses that one token for Gemini training and for
+ * grounding answers in the Gemini app, so blocking it also takes the site
+ * out of those answers.
  */
 
 if (!defined('ABSPATH')) {
@@ -32,8 +37,18 @@ function citlyze_ai_policy_defaults() {
         'mode' => 'off',
         'blocked' => array(),
         'content_signal' => false,
+        'block_grounding' => false,
         'updated_at' => 0,
     );
+}
+
+/**
+ * Training crawlers whose token also decides whether an AI assistant can
+ * ground its answers in the site. "Block AI training" blocks them only when
+ * block_grounding is on.
+ */
+function citlyze_ai_answer_grounding_ids() {
+    return array('google-extended');
 }
 
 /** Registry entries keyed by id. */
@@ -69,6 +84,7 @@ function citlyze_ai_policy_sanitize($input) {
         }
     }
     $policy['content_signal'] = !empty($input['content_signal']);
+    $policy['block_grounding'] = !empty($input['block_grounding']);
     $policy['updated_at'] = isset($input['updated_at']) ? max(0, (int) $input['updated_at']) : 0;
     if (function_exists('citlyze_sections_sanitize')) {
         $policy['sections'] = citlyze_sections_sanitize(isset($input['sections']) ? $input['sections'] : array());
@@ -76,14 +92,27 @@ function citlyze_ai_policy_sanitize($input) {
     return $policy;
 }
 
+/**
+ * A policy as saved. Until 3.2.2, "Block AI training" also blocked
+ * Google-Extended, and policies saved then have no block_grounding value:
+ * they keep blocking it, so an update never changes a site's robots.txt.
+ */
+function citlyze_ai_policy_from_storage($stored) {
+    $stored = is_array($stored) ? $stored : array();
+    if (!array_key_exists('block_grounding', $stored) && isset($stored['mode']) && $stored['mode'] === 'block-training') {
+        $stored['block_grounding'] = true;
+    }
+    return citlyze_ai_policy_sanitize($stored);
+}
+
 /** The stored policy, plus the one it replaced (for undo). */
 function citlyze_ai_policy_state() {
     $stored = get_option(CITLYZE_AI_POLICY_OPTION);
     $stored = is_array($stored) ? $stored : array();
     return array(
-        'policy' => citlyze_ai_policy_sanitize(isset($stored['policy']) ? $stored['policy'] : array()),
+        'policy' => citlyze_ai_policy_from_storage(isset($stored['policy']) ? $stored['policy'] : array()),
         'previous' => isset($stored['previous']) && is_array($stored['previous'])
-            ? citlyze_ai_policy_sanitize($stored['previous'])
+            ? citlyze_ai_policy_from_storage($stored['previous'])
             : null,
     );
 }
@@ -131,6 +160,7 @@ function citlyze_ai_policy_undo() {
 /** Ids of the crawlers a policy blocks, in registry order. */
 function citlyze_ai_policy_blocked_ids($policy) {
     $policy = citlyze_ai_policy_sanitize($policy);
+    $grounding = citlyze_ai_answer_grounding_ids();
     $ids = array();
     foreach (citlyze_ai_agents() as $agent) {
         if (!empty($agent['web_search'])) {
@@ -138,7 +168,8 @@ function citlyze_ai_policy_blocked_ids($policy) {
         }
         $blocked = false;
         if ($policy['mode'] === 'block-training') {
-            $blocked = $agent['category'] === 'training';
+            $blocked = $agent['category'] === 'training'
+                && ($policy['block_grounding'] || !in_array($agent['id'], $grounding, true));
         } elseif ($policy['mode'] === 'block-ai') {
             $blocked = true;
         } elseif ($policy['mode'] === 'custom') {
@@ -154,8 +185,10 @@ function citlyze_ai_policy_blocked_ids($policy) {
 /**
  * The Content-Signal declaration for a policy, or '' when there is nothing to
  * declare. Only refusals are stated: "ai-train=no" once every training crawler
- * is blocked, and "ai-input=no" once every AI answer crawler is. search=yes
- * always, because classic search is never blocked from here.
+ * is blocked, Google-Extended aside, and "ai-input=no" once every AI answer
+ * crawler is. Google-Extended can stay allowed for Gemini app answers while
+ * the line still refuses training: that split is what the line is for.
+ * search=yes always, because classic search is never blocked from here.
  */
 function citlyze_ai_policy_content_signal($policy) {
     $policy = citlyze_ai_policy_sanitize($policy);
@@ -163,6 +196,7 @@ function citlyze_ai_policy_content_signal($policy) {
         return '';
     }
     $blocked = citlyze_ai_policy_blocked_ids($policy);
+    $grounding = citlyze_ai_answer_grounding_ids();
     $all_training = true;
     $all_answers = true;
     $any_answers = false;
@@ -171,7 +205,7 @@ function citlyze_ai_policy_content_signal($policy) {
             continue;
         }
         $is_blocked = in_array($agent['id'], $blocked, true);
-        if ($agent['category'] === 'training' && !$is_blocked) {
+        if ($agent['category'] === 'training' && !$is_blocked && !in_array($agent['id'], $grounding, true)) {
             $all_training = false;
         }
         if ($agent['category'] === 'search-index' || $agent['category'] === 'assistant-fetch') {
@@ -505,6 +539,7 @@ function citlyze_ai_policy_rest_args() {
         'mode' => array('type' => 'string', 'enum' => citlyze_ai_policy_modes(), 'required' => true),
         'blocked' => array('type' => 'array', 'items' => array('type' => 'string'), 'default' => array()),
         'content_signal' => array('type' => 'boolean', 'default' => false),
+        'block_grounding' => array('type' => 'boolean', 'default' => false),
     );
     if (function_exists('citlyze_sections_rest_arg')) {
         $args['sections'] = citlyze_sections_rest_arg();
@@ -538,6 +573,7 @@ function citlyze_ai_policy_from_request($request) {
         'mode' => $request->get_param('mode'),
         'blocked' => $request->get_param('blocked'),
         'content_signal' => $request->get_param('content_signal'),
+        'block_grounding' => $request->get_param('block_grounding'),
         'sections' => $request->get_param('sections'),
     ));
 }

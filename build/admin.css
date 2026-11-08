@@ -126,6 +126,11 @@
   max-width: 760px;
 }
 
+.citlyze-grounding {
+  margin-bottom: 16px;
+  max-width: 760px;
+}
+
 .citlyze-custom {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
