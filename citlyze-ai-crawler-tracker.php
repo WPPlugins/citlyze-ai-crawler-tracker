@@ -2,8 +2,8 @@
 /**
  * Plugin Name: AI Crawler Control by Citlyze – robots.txt, llms.txt & AEO Audit
  * Plugin URI: https://citlyze.com/integrations
- * Description: See which AI crawlers can read your site and what blocks the rest, choose AI crawler rules for the whole site or parts of it, get alerted when crawlers get blocked, check posts for AI answers, manage llms.txt, and connect Citlyze to track verified AI crawler visits.
- * Version: 3.2.2
+ * Description: See which AI crawlers can read your site and what blocks the rest, choose AI crawler rules for the whole site or parts of it, get alerted when crawlers get blocked, check posts for AI answers, manage llms.txt, and connect Citlyze to track verified AI crawler visits and receive content drafts.
+ * Version: 3.3.0
  * Author: Citlyze
  * Author URI: https://citlyze.com
  * License: GPLv2 or later
@@ -18,7 +18,7 @@ if (!defined('ABSPATH')) {
 }
 
 const CITLYZE_CRAWLER_OPTION = 'citlyze_crawler_tracker_settings';
-const CITLYZE_CRAWLER_VERSION = '3.2.2';
+const CITLYZE_CRAWLER_VERSION = '3.3.0';
 const CITLYZE_CRAWLER_SCHEMA = '3';
 const CITLYZE_CRAWLER_DB_VERSION = '1';
 const CITLYZE_CRAWLER_DB_VERSION_OPTION = 'citlyze_crawler_db_version';
@@ -38,7 +38,7 @@ const CITLYZE_PLUGIN_FILE = __FILE__;
 
 // The free tools live in includes/. Each module is loaded when present, and
 // every module checks for the others before relying on them.
-foreach (array('registry', 'admin', 'crawler-policy', 'diagnosis', 'editor', 'sections', 'editor-ai', 'llms-txt', 'abilities', 'monitor') as $citlyze_module) {
+foreach (array('registry', 'admin', 'crawler-policy', 'diagnosis', 'editor', 'sections', 'editor-ai', 'llms-txt', 'abilities', 'monitor', 'drafts') as $citlyze_module) {
     $citlyze_module_file = __DIR__ . '/includes/' . $citlyze_module . '.php';
     if (is_readable($citlyze_module_file)) {
         require_once $citlyze_module_file;
@@ -1667,6 +1667,9 @@ function citlyze_crawler_settings_page() {
             <?php submit_button(__('Send test event', 'citlyze-ai-crawler-tracker'), 'secondary', 'submit', false); ?>
         </form>
         <?php
+        if (function_exists('citlyze_drafts_settings_section')) {
+            citlyze_drafts_settings_section();
+        }
         if (function_exists('citlyze_admin_footer')) {
             citlyze_admin_footer();
         }

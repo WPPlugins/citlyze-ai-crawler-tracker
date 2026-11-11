@@ -4,7 +4,7 @@ Tags: ai crawlers, robots.txt, llms.txt, aeo, gptbot
 Requires at least: 6.4
 Tested up to: 7.1
 Requires PHP: 7.2
-Stable tag: 3.2.2
+Stable tag: 3.3.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -49,10 +49,11 @@ Robots.txt says what crawlers may do, not what they actually do. With a Citlyze 
 * **Exact status codes and redirects:** counts show the real response (200, 301, 404, 410, 500), including requests another plugin redirects before WordPress renders a page, and where each redirect pointed.
 * **Reliable delivery:** events are sent in signed batches and retried if Citlyze is briefly unreachable.
 * **Security-first settings:** the signing secret is write-only and stored encrypted, with optional wp-config.php constants so it never touches the database.
+* **Drafts from Citlyze:** send a content draft from your Citlyze workspace to this site, and it arrives as a WordPress draft for you to review. Nothing is published, a published post is never changed, and Citlyze holds no password for your site.
 
 Citlyze itself tracks how ChatGPT, Gemini, Perplexity and Google's AI answers respond to the questions your customers ask, and whether they cite you.
 
-A Citlyze account and a site key generated in Citlyze are required for tracking only. Tracking stays inactive until an administrator enters valid settings.
+A Citlyze account and a site key generated in Citlyze are required for tracking and for receiving drafts only. Both stay inactive until an administrator enters valid settings.
 
 = External services =
 
@@ -66,6 +67,8 @@ The optional Citlyze connection connects to the Citlyze endpoint entered by the 
 For a request from a known AI crawler or signed agent, the plugin sends the visitor IP address, user agent, requested path, query string, HTTP status code, HTTP method, the request host, and for redirects the redirect destination (a same-site path, or only the domain for an external destination) and the name of the plugin that issued it. When Web Bot Auth is present, it also sends bounded Signature, Signature-Input, Signature-Agent, and safe original-request metadata so Citlyze can independently verify the signature. When a human visitor arrives from a supported AI answer engine, the plugin sends the referrer URL without its query string, and the value of the visit's utm_source parameter when it names a supported AI service (for example chatgpt.com). The site key ID, a timestamp, a request signature, and a one-time nonce authenticate each batch. A batch also names the page cache the plugin detected, if any (a caching plugin such as WP Rocket, or a host such as WP Engine), because a page cache answers some requests before the plugin runs. Once a day the plugin also downloads Citlyze's current list of known crawlers, signed with your site key, so newly launched crawlers are recognised without a plugin update.
 
 Data is sent only when the connection is configured and the request carries a recognised crawler user agent, contains bounded Web Bot Auth headers, comes from a supported AI-referrer host, or when an administrator explicitly sends a connection test. Requests are never sent for ordinary human page views, and nothing else from a human visitor's query string is sent. Matching requests wait in a table in your WordPress database until delivery, at most one day. Citlyze uses the IP address and signature metadata transiently for verification and does not store them. Referrer URLs are not stored. Citlyze persists aggregate counters, and on plans that include the crawl log it also keeps a per-request record of verified crawler and signed agent visits (time, path, sanitized query string, status code, and redirect destination; never an IP address or user agent) for up to 30 days. Sanitized user-agent samples may be retained in bounded diagnostics for unrecognized bots.
+
+With the connection configured, the plugin also asks Citlyze once an hour, and when an administrator presses "Check for drafts now", whether your workspace has sent a content draft to this site. That request carries the site key ID, a timestamp, a request signature, a one-time nonce and the plugin version, and nothing about your visitors or your content. A waiting draft comes back as a title, HTML, an excerpt and a suggested slug, and is saved as a WordPress draft after passing through WordPress's own content filter. The plugin then tells Citlyze the ID and edit address of the draft it saved, so the workspace can link to it. You can switch this off under Citlyze > Connect Citlyze > Drafts from Citlyze, and no request is made while it is off.
 
 Service terms: https://citlyze.com/terms-of-service
 
@@ -149,6 +152,14 @@ The plugin recognises crawlers that issue live page requests, including GPTBot, 
 
 Citlyze independently confirms that a request genuinely came from the crawler it claims to be before counting it as verified. A user-agent string on its own is only a claim, so unconfirmed requests are reported separately as diagnostics and never inflate verified crawler totals.
 
+= With Citlyze: how do drafts reach my site? =
+
+Someone in your Citlyze workspace opens a content draft and chooses Export > Send to WordPress. Within the hour, or straight away when you press "Check for drafts now" under Citlyze > Connect Citlyze, the draft appears under Posts as a WordPress draft. Sending the same draft again updates that draft while it is still unpublished; WordPress keeps the earlier text as a revision. Once you publish a post, the plugin never touches it again.
+
+= With Citlyze: can Citlyze publish to or change my site? =
+
+No. Citlyze has no password for your site and cannot reach it. Your site asks Citlyze for waiting drafts, saves them as drafts, and nothing more. Publishing is always done by you in WordPress. To stop receiving drafts, untick "Receive drafts from Citlyze" under Citlyze > Connect Citlyze.
+
 = Where does the data go? =
 
 The free tools send nothing anywhere. With the Citlyze connection configured, events go to the Citlyze endpoint entered in Citlyze > Connect Citlyze. See the External services section for the exact fields, timing, retention summary, and policy links.
@@ -175,6 +186,11 @@ If a database backup leaks, rotate the site key in Citlyze under AI Crawlers > I
 10. The notice when something starts blocking an AI search crawler.
 
 == Changelog ==
+
+= 3.3.0 =
+* New: drafts from Citlyze. With Citlyze connected, a content draft sent from your workspace is saved here as a WordPress draft for you to review. Nothing is published and a published post is never changed.
+* New: "Drafts from Citlyze" on the Connect Citlyze screen, with a switch to turn it off, a "Check for drafts now" button and the drafts received recently.
+* The External services section describes the hourly request this adds.
 
 = 3.2.2 =
 * Changed: "Block AI training, stay in AI search" no longer blocks Google-Extended. Google uses that token for Gemini training and for answers in the Gemini app, so blocking it also kept your pages out of Gemini app answers. To keep blocking it, tick "Also block Google-Extended" under that choice.
@@ -243,6 +259,9 @@ If a database backup leaks, rotate the site key in Citlyze under AI Crawlers > I
 * Expanded crawler coverage while separating unconfirmed claims from verified totals.
 
 == Upgrade Notice ==
+
+= 3.3.0 =
+With Citlyze connected, content drafts sent from your workspace now arrive as WordPress drafts. Nothing is published. You can switch it off on the Connect Citlyze screen.
 
 = 3.2.2 =
 "Block AI training" now leaves Google-Extended allowed, so your pages can appear in Gemini app answers. If you already use it, Google-Extended stays blocked.

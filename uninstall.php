@@ -4,8 +4,10 @@
  * settings (including the encrypted signing key), the delivery queue table,
  * the downloaded detection lists, delivery state, scheduled tasks, the AI
  * crawler policy, the llms.txt settings and cache, the crawler check's state,
- * the cached AI provider check, and the per-user notice dismissals and AI
- * suggestion counts. On multisite, every site's copy.
+ * the cached AI provider check, the drafts setting and the markers on drafts
+ * received from Citlyze (the drafts themselves are yours and stay), and the
+ * per-user notice dismissals and AI suggestion counts. On multisite, every
+ * site's copy.
  */
 
 if (!defined('WP_UNINSTALL_PLUGIN')) {
@@ -21,13 +23,20 @@ function citlyze_crawler_uninstall_site() {
     delete_option('citlyze_ai_crawler_policy');
     delete_option('citlyze_llms_txt_settings');
     delete_option('citlyze_monitor_state');
+    delete_option('citlyze_drafts_state');
+    delete_option('citlyze_drafts_enabled');
     delete_transient('citlyze_llms_txt_cache');
     delete_transient('citlyze_crawler_flush_lock');
     delete_transient('citlyze_editor_ai_support');
+    // The fetch lock (WordPress stores an updater lock as "<name>.lock").
+    delete_option('citlyze_drafts_lock.lock');
+    delete_post_meta_by_key('_citlyze_draft_id');
+    delete_post_meta_by_key('_citlyze_content_hash');
     wp_clear_scheduled_hook('citlyze_crawler_flush_queue');
     wp_clear_scheduled_hook('citlyze_crawler_refresh_lists');
     wp_clear_scheduled_hook('citlyze_monitor_check');
     wp_clear_scheduled_hook('citlyze_monitor_check', array('soon'));
+    wp_clear_scheduled_hook('citlyze_drafts_fetch');
     $table = $wpdb->prefix . 'citlyze_crawler_queue';
     $wpdb->query("DROP TABLE IF EXISTS `{$table}`"); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.SchemaChange
 }
