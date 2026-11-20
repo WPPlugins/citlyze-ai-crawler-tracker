@@ -2,6 +2,7 @@
 "use strict";
 (() => {
   var LLMS_TXT_CAP_CHARS = 2e4;
+  var say = (key, values) => values ? { key, values } : { key };
   var LINK_BULLET = /^[-*+]\s+\[((?:\\.|[^\]\\])*)\]\(((?:[^()\s]|\([^()\s]*\))*)\)\s*(?::\s*(.*))?$/;
   var LIST_ITEM = /^[-*+](?:\s|$)/;
   var THEMATIC_BREAK = /^(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/;
@@ -22,10 +23,12 @@
     checks.push({
       id: "h1Title",
       status: h1First ? "pass" : h1Lines.length > 0 ? "warn" : "fail",
-      detail: h1First ? `H1 title on line ${firstContent.index}: "${firstContent.text.trim().slice(2).trim()}".` : h1Lines.length > 0 ? `An H1 exists on line ${h1Lines[0].index} but is not the first content line. The title should open the file.` : "No H1 title found. A `# Title` line is the one element the format requires."
+      detail: h1First ? `H1 title on line ${firstContent.index}: "${firstContent.text.trim().slice(2).trim()}".` : h1Lines.length > 0 ? `An H1 exists on line ${h1Lines[0].index} but is not the first content line. The title should open the file.` : "No H1 title found. A `# Title` line is the one element the format requires.",
+      message: h1First ? say("h1Title.first", { line: firstContent.index, title: firstContent.text.trim().slice(2).trim() }) : h1Lines.length > 0 ? say("h1Title.notFirst", { line: h1Lines[0].index }) : say("h1Title.missing")
     });
     let summaryStatus = "warn";
     let summaryDetail = "No blockquote summary after the title. A one-or-two sentence `> summary` is recommended.";
+    let summaryMessage = say("summary.missing");
     if (h1First) {
       const afterH1 = contentLines[1];
       if (afterH1 && afterH1.text.trim().startsWith(">")) {
@@ -37,18 +40,24 @@
         if (quoteLines.length <= 2) {
           summaryStatus = "pass";
           summaryDetail = `Blockquote summary found (${quoteLines.length} line${quoteLines.length === 1 ? "" : "s"}).`;
+          summaryMessage = say("summary.found", { lines: quoteLines.length });
         } else {
           summaryStatus = "warn";
           summaryDetail = `The blockquote summary spans ${quoteLines.length} lines. Keep it to one or two sentences; details belong in the sections below.`;
+          summaryMessage = say("summary.long", { lines: quoteLines.length });
         }
       }
     }
-    checks.push({ id: "summary", status: summaryStatus, detail: summaryDetail });
+    checks.push({ id: "summary", status: summaryStatus, detail: summaryDetail, message: summaryMessage });
     const sectionLines = contentLines.filter((line) => /^##\s+\S/.test(line.text.trim()));
     checks.push({
       id: "sections",
       status: sectionLines.length > 0 ? "pass" : "warn",
-      detail: sectionLines.length > 0 ? `${sectionLines.length} section${sectionLines.length === 1 ? "" : "s"}: ${sectionLines.slice(0, 4).map((line) => line.text.trim().replace(/^##\s+/, "")).join(", ")}${sectionLines.length > 4 ? ", ..." : ""}.` : "No `## Section` headings. Legal, but without sections the file carries no link list for readers to follow."
+      detail: sectionLines.length > 0 ? `${sectionLines.length} section${sectionLines.length === 1 ? "" : "s"}: ${sectionLines.slice(0, 4).map((line) => line.text.trim().replace(/^##\s+/, "")).join(", ")}${sectionLines.length > 4 ? ", ..." : ""}.` : "No `## Section` headings. Legal, but without sections the file carries no link list for readers to follow.",
+      message: sectionLines.length > 0 ? say("sections.found", {
+        count: sectionLines.length,
+        names: `${sectionLines.slice(0, 4).map((line) => line.text.trim().replace(/^##\s+/, "")).join(", ")}${sectionLines.length > 4 ? ", ..." : ""}`
+      }) : say("sections.none")
     });
     let inSection = false;
     const malformed = [];
@@ -76,19 +85,25 @@
     checks.push({
       id: "linkFormat",
       status: malformed.length > 0 || outsideSection.length > 0 ? "warn" : "pass",
-      detail: malformed.length > 0 ? `${malformed.length} bullet${malformed.length === 1 ? "" : "s"} in a section not in \`- [name](url): notes\` form (line${malformed.length === 1 ? "" : "s"} ${malformed.slice(0, 5).map((line) => line.index).join(", ")}). Readers skip them; use that form for anything you want followed.` : outsideSection.length > 0 ? `${outsideSection.length} link bullet${outsideSection.length === 1 ? "" : "s"} outside any \`##\` section (first at line ${outsideSection[0].index}). Links belong under a section heading.` : `${linkUrls.length} link bullet${linkUrls.length === 1 ? "" : "s"}, all well-formed.`
+      detail: malformed.length > 0 ? `${malformed.length} bullet${malformed.length === 1 ? "" : "s"} in a section not in \`- [name](url): notes\` form (line${malformed.length === 1 ? "" : "s"} ${malformed.slice(0, 5).map((line) => line.index).join(", ")}). Readers skip them; use that form for anything you want followed.` : outsideSection.length > 0 ? `${outsideSection.length} link bullet${outsideSection.length === 1 ? "" : "s"} outside any \`##\` section (first at line ${outsideSection[0].index}). Links belong under a section heading.` : `${linkUrls.length} link bullet${linkUrls.length === 1 ? "" : "s"}, all well-formed.`,
+      message: malformed.length > 0 ? say("linkFormat.malformed", {
+        count: malformed.length,
+        lines: malformed.slice(0, 5).map((line) => line.index).join(", ")
+      }) : outsideSection.length > 0 ? say("linkFormat.outside", { count: outsideSection.length, line: outsideSection[0].index }) : say("linkFormat.ok", { count: linkUrls.length })
     });
     const nonAbsolute = linkUrls.filter((link) => !/^https?:\/\//i.test(link.url));
     checks.push({
       id: "linkUrls",
       status: nonAbsolute.length > 0 ? "warn" : linkUrls.length > 0 ? "pass" : "info",
-      detail: nonAbsolute.length > 0 ? `${nonAbsolute.length} link${nonAbsolute.length === 1 ? "" : "s"} not absolute http(s) (first: "${nonAbsolute[0].url}" on line ${nonAbsolute[0].line}). Readers fetch these files without a base URL, so relative links break.` : linkUrls.length > 0 ? "All link URLs are absolute http(s)." : "No links to check."
+      detail: nonAbsolute.length > 0 ? `${nonAbsolute.length} link${nonAbsolute.length === 1 ? "" : "s"} not absolute http(s) (first: "${nonAbsolute[0].url}" on line ${nonAbsolute[0].line}). Readers fetch these files without a base URL, so relative links break.` : linkUrls.length > 0 ? "All link URLs are absolute http(s)." : "No links to check.",
+      message: nonAbsolute.length > 0 ? say("linkUrls.relative", { count: nonAbsolute.length, url: nonAbsolute[0].url, line: nonAbsolute[0].line }) : say(linkUrls.length > 0 ? "linkUrls.ok" : "linkUrls.none")
     });
     const deepHeadings = contentLines.filter((line) => /^###+\s+\S/.test(line.text.trim()));
     checks.push({
       id: "headingDepth",
       status: deepHeadings.length > 0 ? "warn" : "pass",
-      detail: deepHeadings.length > 0 ? `${deepHeadings.length} heading${deepHeadings.length === 1 ? "" : "s"} deeper than H2 (first at line ${deepHeadings[0].index}). The format defines only the H1 title and H2 sections.` : "No headings deeper than H2."
+      detail: deepHeadings.length > 0 ? `${deepHeadings.length} heading${deepHeadings.length === 1 ? "" : "s"} deeper than H2 (first at line ${deepHeadings[0].index}). The format defines only the H1 title and H2 sections.` : "No headings deeper than H2.",
+      message: deepHeadings.length > 0 ? say("headingDepth.deep", { count: deepHeadings.length, line: deepHeadings[0].index }) : say("headingDepth.ok")
     });
     const seen = /* @__PURE__ */ new Map();
     const duplicates = [];
@@ -103,13 +118,15 @@
     checks.push({
       id: "duplicates",
       status: duplicates.length > 0 ? "warn" : "pass",
-      detail: duplicates.length > 0 ? `${duplicates.length} URL${duplicates.length === 1 ? "" : "s"} listed more than once (first: ${duplicates[0]}).` : "No duplicate link URLs."
+      detail: duplicates.length > 0 ? `${duplicates.length} URL${duplicates.length === 1 ? "" : "s"} listed more than once (first: ${duplicates[0]}).` : "No duplicate link URLs.",
+      message: duplicates.length > 0 ? say("duplicates.found", { count: duplicates.length, url: duplicates[0] }) : say("duplicates.none")
     });
     const overCap = text.length > LLMS_TXT_CAP_CHARS;
     checks.push({
       id: "size",
       status: overCap ? "warn" : "pass",
-      detail: options.truncated ? `File exceeds the fetch cap; only the first ${Math.round(text.length / 1024)} KB were checked. Files this size defeat the format's purpose as a compact index.` : overCap ? `${text.length.toLocaleString("en-US")} characters, above the ${LLMS_TXT_CAP_CHARS.toLocaleString("en-US")}-character guideline. Consumers read these files whole; keep it a compact index, not a sitemap.` : `${text.length.toLocaleString("en-US")} characters, ${lines.length} lines, ${linkUrls.length} links.`
+      detail: options.truncated ? `File exceeds the fetch cap; only the first ${Math.round(text.length / 1024)} KB were checked. Files this size defeat the format's purpose as a compact index.` : overCap ? `${text.length.toLocaleString("en-US")} characters, above the ${LLMS_TXT_CAP_CHARS.toLocaleString("en-US")}-character guideline. Consumers read these files whole; keep it a compact index, not a sitemap.` : `${text.length.toLocaleString("en-US")} characters, ${lines.length} lines, ${linkUrls.length} links.`,
+      message: options.truncated ? say("size.truncated", { kb: Math.round(text.length / 1024) }) : overCap ? say("size.over", { chars: text.length, cap: LLMS_TXT_CAP_CHARS }) : say("size.ok", { chars: text.length, lines: lines.length, links: linkUrls.length })
     });
     const hasOptional = sectionLines.some(
       (line) => line.text.trim().replace(/^##\s+/, "").trim().toLowerCase() === "optional"
@@ -117,7 +134,8 @@
     checks.push({
       id: "optionalSection",
       status: "info",
-      detail: hasOptional ? "An `## Optional` section is present; readers may skip those links when context is tight." : "No `## Optional` section. Not required; use one to mark links safe to skip."
+      detail: hasOptional ? "An `## Optional` section is present; readers may skip those links when context is tight." : "No `## Optional` section. Not required; use one to mark links safe to skip.",
+      message: say(hasOptional ? "optionalSection.present" : "optionalSection.absent")
     });
     const empty = contentLines.filter((line) => {
       const match = line.text.trim().match(LINK_BULLET);
@@ -126,7 +144,8 @@
     checks.push({
       id: "markdownHygiene",
       status: empty.length > 0 ? "fail" : "pass",
-      detail: empty.length > 0 ? `${empty.length} link${empty.length === 1 ? "" : "s"} with empty text or URL (first at line ${empty[0].index}).` : "No empty link texts or URLs."
+      detail: empty.length > 0 ? `${empty.length} link${empty.length === 1 ? "" : "s"} with empty text or URL (first at line ${empty[0].index}).` : "No empty link texts or URLs.",
+      message: empty.length > 0 ? say("markdownHygiene.empty", { count: empty.length, line: empty[0].index }) : say("markdownHygiene.ok")
     });
     return {
       verdict: computeVerdict(checks),

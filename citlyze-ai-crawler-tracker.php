@@ -3,7 +3,7 @@
  * Plugin Name: AI Crawler Control by Citlyze – robots.txt, llms.txt & AEO Audit
  * Plugin URI: https://citlyze.com/integrations
  * Description: See which AI crawlers can read your site and what blocks the rest, choose AI crawler rules for the whole site or parts of it, get alerted when crawlers get blocked, check posts for AI answers, manage llms.txt, and connect Citlyze to track verified AI crawler visits and receive content drafts.
- * Version: 3.3.0
+ * Version: 3.3.1
  * Author: Citlyze
  * Author URI: https://citlyze.com
  * License: GPLv2 or later
@@ -18,7 +18,7 @@ if (!defined('ABSPATH')) {
 }
 
 const CITLYZE_CRAWLER_OPTION = 'citlyze_crawler_tracker_settings';
-const CITLYZE_CRAWLER_VERSION = '3.3.0';
+const CITLYZE_CRAWLER_VERSION = '3.3.1';
 const CITLYZE_CRAWLER_SCHEMA = '3';
 const CITLYZE_CRAWLER_DB_VERSION = '1';
 const CITLYZE_CRAWLER_DB_VERSION_OPTION = 'citlyze_crawler_db_version';
@@ -26,10 +26,23 @@ const CITLYZE_CRAWLER_LISTS_OPTION = 'citlyze_crawler_detection_lists';
 const CITLYZE_CRAWLER_STATE_OPTION = 'citlyze_crawler_delivery_state';
 const CITLYZE_CRAWLER_FLUSH_HOOK = 'citlyze_crawler_flush_queue';
 const CITLYZE_CRAWLER_LISTS_HOOK = 'citlyze_crawler_refresh_lists';
-// Queue bounds: at most this many undelivered events are kept (oldest go
+// Queue bounds: at most this many undelivered events and this many bytes are
+// kept (over the count, the oldest go first; over the size, the largest go
 // first), a batch carries at most 50 events and ~200 KB, and an event that
-// could not be delivered within a day or after 8 attempts is dropped.
+// could not be delivered within a day or after 8 attempts is dropped. The
+// size limit is there for unusually large events: an event no larger than an
+// ordinary crawler visit is never refused or dropped because of it.
 const CITLYZE_CRAWLER_QUEUE_CAP = 5000;
+const CITLYZE_CRAWLER_QUEUE_BYTES = 8388608;
+const CITLYZE_CRAWLER_EVENT_BYTES = 32000;
+const CITLYZE_CRAWLER_SMALL_EVENT_BYTES = 2048;
+// Web Bot Auth: the signature headers of a signed agent fit well inside these.
+// A request with longer ones is reported without them, never with part of them.
+const CITLYZE_CRAWLER_SIGNATURE_BYTES = 4096;
+const CITLYZE_CRAWLER_SIGNATURE_INPUT_BYTES = 2048;
+const CITLYZE_CRAWLER_SIGNATURE_AGENT_BYTES = 512;
+const CITLYZE_CRAWLER_SIGNED_HEADER_BYTES = 1024;
+const CITLYZE_CRAWLER_QUERY_BYTES = 2048;
 const CITLYZE_CRAWLER_BATCH_EVENTS = 50;
 const CITLYZE_CRAWLER_BATCH_BYTES = 200000;
 const CITLYZE_CRAWLER_MAX_ATTEMPTS = 8;
@@ -598,13 +611,79 @@ function citlyze_crawler_request_path() {
     return substr($path, 0, 2048);
 }
 
-/** Raw query string for automated requests only; never for human visitors. */
+/** Name fragments that mark a query parameter as able to carry a credential
+ * or personal data, wherever they appear in the name. Citlyze applies the
+ * same lists when it stores a query string; a repo test keeps them equal. */
+function citlyze_crawler_sensitive_fragments() {
+    return array(
+        'passw', 'secret', 'token', 'apikey', 'session', 'authoriz', 'authent', 'oauth', 'signature',
+        'jwt', 'bearer', 'credential', 'otp', 'nonce', 'email', 'iban', 'cvv',
+    );
+}
+
+/** Short names that mark a parameter the same way, but only as a whole word:
+ * "key" matches api_key and resetKey, not keyword. */
+function citlyze_crawler_sensitive_words() {
+    return array(
+        'auth', 'key', 'code', 'sig', 'sid', 'pass', 'pwd', 'mail', 'phone', 'tel', 'card', 'cc',
+        'ssn', 'hash', 'state',
+    );
+}
+
+function citlyze_crawler_param_is_sensitive($name) {
+    $name = (string) $name;
+    $lower = strtolower($name);
+    foreach (citlyze_crawler_sensitive_fragments() as $fragment) {
+        if (strpos($lower, $fragment) !== false) {
+            return true;
+        }
+    }
+    $spaced = preg_replace('/([a-z0-9])([A-Z])/', '$1 $2', $name);
+    $words = preg_split('/[^a-z0-9]+/', strtolower((string) $spaced), -1, PREG_SPLIT_NO_EMPTY);
+    return is_array($words) && count(array_intersect($words, citlyze_crawler_sensitive_words())) > 0;
+}
+
+/**
+ * A query string as it is queued: the value of every parameter that could
+ * carry a credential or personal data replaced with "redacted", and the whole
+ * cut between parameters at 2,048 characters. A crawler or a link preview can
+ * request a link with a reset key or a token in it, and that value has no
+ * reason to be stored or sent anywhere.
+ */
+function citlyze_crawler_redact_query($query) {
+    $raw = ltrim((string) preg_replace('/[\x00-\x1f\x7f]/', '', (string) $query), '?');
+    $pairs = explode('&', substr($raw, 0, 2 * CITLYZE_CRAWLER_QUERY_BYTES));
+    if (strlen($raw) > 2 * CITLYZE_CRAWLER_QUERY_BYTES) {
+        // The last one may be cut in the middle of its name.
+        array_pop($pairs);
+    }
+    $kept = array();
+    $length = 0;
+    foreach ($pairs as $pair) {
+        if ($pair === '') {
+            continue;
+        }
+        $equals = strpos($pair, '=');
+        if ($equals !== false && citlyze_crawler_param_is_sensitive(urldecode(substr($pair, 0, $equals)))) {
+            $pair = substr($pair, 0, $equals) . '=redacted';
+        }
+        $added = strlen($pair) + (count($kept) > 0 ? 1 : 0);
+        if ($length + $added > CITLYZE_CRAWLER_QUERY_BYTES) {
+            break;
+        }
+        $kept[] = $pair;
+        $length += $added;
+    }
+    return implode('&', $kept);
+}
+
+/** Query string for automated requests only, never for human visitors, with
+ * credential-like values already replaced. */
 function citlyze_crawler_request_query() {
     if (!isset($_SERVER['QUERY_STRING'])) {
         return '';
     }
-    $raw = preg_replace('/[\x00-\x1f\x7f]/', '', (string) wp_unslash($_SERVER['QUERY_STRING']));
-    return substr((string) $raw, 0, 2048);
+    return citlyze_crawler_redact_query(wp_unslash($_SERVER['QUERY_STRING']));
 }
 
 /**
@@ -624,6 +703,15 @@ function citlyze_crawler_web_bot_auth($user_agent, $method, $path) {
     if ($signature === '' || $input === '' || $agent === '' || !is_ssl()) {
         return false;
     }
+    // Whole or not at all. A signature cut short, or one holding a control
+    // character, can never be checked, and headers longer than a signed
+    // agent sends would only fill the queue.
+    if (strlen($signature) > CITLYZE_CRAWLER_SIGNATURE_BYTES
+        || strlen($input) > CITLYZE_CRAWLER_SIGNATURE_INPUT_BYTES
+        || strlen($agent) > CITLYZE_CRAWLER_SIGNATURE_AGENT_BYTES
+        || preg_match('/[\x00-\x1f\x7f]/', $signature . $input . $agent)) {
+        return false;
+    }
     $host = isset($_SERVER['HTTP_HOST']) ? sanitize_text_field(wp_unslash($_SERVER['HTTP_HOST'])) : '';
     if ($host === '' || !preg_match('/^[a-z0-9.\-:\[\]]+$/i', $host)) {
         return false;
@@ -632,8 +720,9 @@ function citlyze_crawler_web_bot_auth($user_agent, $method, $path) {
     // These header values are part of the signature base the crawler signed,
     // so they must be forwarded byte-for-byte. sanitize_text_field() would
     // strip percent-encoding and collapse whitespace, silently breaking
-    // verification; bound the length and drop control characters instead.
-    // Only the headers named here are forwarded.
+    // verification; drop control characters instead, and leave out a value
+    // that is too long rather than shorten it. Only the headers named here
+    // are forwarded.
     $headers = array('user-agent' => citlyze_crawler_header_value($user_agent, 1024));
     $safe_headers = array(
         'HTTP_ACCEPT' => 'accept',
@@ -645,10 +734,13 @@ function citlyze_crawler_web_bot_auth($user_agent, $method, $path) {
     );
     foreach ($safe_headers as $server_name => $header_name) {
         if (isset($_SERVER[$server_name])) {
-            $headers[$header_name] = citlyze_crawler_header_value(
+            $value = citlyze_crawler_header_value(
                 wp_unslash($_SERVER[$server_name]),
-                4096
+                CITLYZE_CRAWLER_SIGNED_HEADER_BYTES + 1
             );
+            if (strlen($value) <= CITLYZE_CRAWLER_SIGNED_HEADER_BYTES) {
+                $headers[$header_name] = $value;
+            }
         }
     }
 
@@ -660,9 +752,9 @@ function citlyze_crawler_web_bot_auth($user_agent, $method, $path) {
     }
 
     return array(
-        'signature' => substr($signature, 0, 8192),
-        'signatureInput' => substr($input, 0, 8192),
-        'signatureAgent' => substr($agent, 0, 512),
+        'signature' => $signature,
+        'signatureInput' => $input,
+        'signatureAgent' => $agent,
         'originalUrl' => $original_url,
         'originalMethod' => $method,
         'headers' => $headers,
@@ -979,7 +1071,7 @@ function citlyze_crawler_enqueue($event) {
         return false;
     }
     $payload = wp_json_encode($event, JSON_UNESCAPED_SLASHES);
-    if (!is_string($payload) || strlen($payload) > 60000) {
+    if (!is_string($payload) || strlen($payload) > CITLYZE_CRAWLER_EVENT_BYTES) {
         return false;
     }
     $table = citlyze_crawler_queue_table();
@@ -988,7 +1080,21 @@ function citlyze_crawler_enqueue($event) {
     // this event is the one dropped. The count is what was really removed:
     // it used to report the whole excess even when fewer rows could go, and
     // the queue then grew past its cap.
-    $count = (int) $wpdb->get_var("SELECT COUNT(*) FROM {$table}"); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+    $totals = $wpdb->get_row("SELECT COUNT(*) AS events, COALESCE(SUM(LENGTH(payload)), 0) AS bytes FROM {$table}", ARRAY_A); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+    $count = is_array($totals) ? (int) $totals['events'] : 0;
+    $bytes = is_array($totals) ? (int) $totals['bytes'] : 0;
+    $size = strlen($payload);
+    if ($bytes + $size > CITLYZE_CRAWLER_QUEUE_BYTES) {
+        // Room is made by dropping the largest waiting events. When that is
+        // not enough (the rest is in batches being delivered), a large event
+        // is the one dropped; a small one still goes in, under the count
+        // limit below.
+        if (!citlyze_crawler_trim_queue($size) && $size > CITLYZE_CRAWLER_SMALL_EVENT_BYTES) {
+            citlyze_crawler_note_dropped(1);
+            return false;
+        }
+        $count = (int) $wpdb->get_var("SELECT COUNT(*) FROM {$table}"); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+    }
     if ($count >= CITLYZE_CRAWLER_QUEUE_CAP) {
         $excess = $count - CITLYZE_CRAWLER_QUEUE_CAP + 1;
         $deleted = (int) $wpdb->query($wpdb->prepare("DELETE FROM {$table} WHERE batch_nonce = '' ORDER BY id ASC LIMIT %d", $excess)); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
@@ -1005,6 +1111,31 @@ function citlyze_crawler_enqueue($event) {
         array('created_at' => time(), 'payload' => $payload, 'next_attempt_at' => 0),
         array('%d', '%s', '%d')
     );
+}
+
+/**
+ * Makes room when the queue is over its size limit, by dropping the largest
+ * events not yet in a batch. Only events larger than an ordinary crawler
+ * visit can go this way: a visit of ordinary size is never dropped for size.
+ * Returns false when the new event still does not fit.
+ */
+function citlyze_crawler_trim_queue($needed) {
+    global $wpdb;
+    $table = citlyze_crawler_queue_table();
+    for ($pass = 0; $pass < 4; $pass += 1) {
+        $deleted = (int) $wpdb->query($wpdb->prepare("DELETE FROM {$table} WHERE batch_nonce = '' AND LENGTH(payload) > %d ORDER BY LENGTH(payload) DESC, id ASC LIMIT %d", CITLYZE_CRAWLER_SMALL_EVENT_BYTES, 25)); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+        if ($deleted > 0) {
+            citlyze_crawler_note_dropped($deleted);
+        }
+        $bytes = (int) $wpdb->get_var("SELECT COALESCE(SUM(LENGTH(payload)), 0) FROM {$table}"); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+        if ($bytes + (int) $needed <= CITLYZE_CRAWLER_QUEUE_BYTES) {
+            return true;
+        }
+        if ($deleted === 0) {
+            break;
+        }
+    }
+    return false;
 }
 
 /**

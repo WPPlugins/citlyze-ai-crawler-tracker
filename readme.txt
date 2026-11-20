@@ -4,7 +4,7 @@ Tags: ai crawlers, robots.txt, llms.txt, aeo, gptbot
 Requires at least: 6.4
 Tested up to: 7.1
 Requires PHP: 7.2
-Stable tag: 3.3.0
+Stable tag: 3.3.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -67,6 +67,8 @@ The optional Citlyze connection connects to the Citlyze endpoint entered by the 
 For a request from a known AI crawler or signed agent, the plugin sends the visitor IP address, user agent, requested path, query string, HTTP status code, HTTP method, the request host, and for redirects the redirect destination (a same-site path, or only the domain for an external destination) and the name of the plugin that issued it. When Web Bot Auth is present, it also sends bounded Signature, Signature-Input, Signature-Agent, and safe original-request metadata so Citlyze can independently verify the signature. When a human visitor arrives from a supported AI answer engine, the plugin sends the referrer URL without its query string, and the value of the visit's utm_source parameter when it names a supported AI service (for example chatgpt.com). The site key ID, a timestamp, a request signature, and a one-time nonce authenticate each batch. A batch also names the page cache the plugin detected, if any (a caching plugin such as WP Rocket, or a host such as WP Engine), because a page cache answers some requests before the plugin runs. Once a day the plugin also downloads Citlyze's current list of known crawlers, signed with your site key, so newly launched crawlers are recognised without a plugin update.
 
 Data is sent only when the connection is configured and the request carries a recognised crawler user agent, contains bounded Web Bot Auth headers, comes from a supported AI-referrer host, or when an administrator explicitly sends a connection test. Requests are never sent for ordinary human page views, and nothing else from a human visitor's query string is sent. Matching requests wait in a table in your WordPress database until delivery, at most one day. Citlyze uses the IP address and signature metadata transiently for verification and does not store them. Referrer URLs are not stored. Citlyze persists aggregate counters, and on plans that include the crawl log it also keeps a per-request record of verified crawler and signed agent visits (time, path, sanitized query string, status code, and redirect destination; never an IP address or user agent) for up to 30 days. Sanitized user-agent samples may be retained in bounded diagnostics for unrecognized bots.
+
+Before an automated visit is queued, the plugin replaces the value of each query string parameter whose name marks it as a credential or personal data (names such as key, token, nonce, password or email) with "redacted", so that value is neither stored in your database nor sent. A value under any other parameter name, or in the path, is kept as it was requested.
 
 With the connection configured, the plugin also asks Citlyze once an hour, and when an administrator presses "Check for drafts now", whether your workspace has sent a content draft to this site. That request carries the site key ID, a timestamp, a request signature, a one-time nonce and the plugin version, and nothing about your visitors or your content. A waiting draft comes back as a title, HTML, an excerpt and a suggested slug, and is saved as a WordPress draft after passing through WordPress's own content filter. The plugin then tells Citlyze the ID and edit address of the draft it saved, so the workspace can link to it. You can switch this off under Citlyze > Connect Citlyze > Drafts from Citlyze, and no request is made while it is off.
 
@@ -187,6 +189,11 @@ If a database backup leaks, rotate the site key in Citlyze under AI Crawlers > I
 
 == Changelog ==
 
+= 3.3.1 =
+* Security: with Citlyze connected, the visits waiting to be sent are now limited by size as well as by number, so requests padded with long headers can no longer fill your database. When the size limit is reached, the largest waiting entries are dropped first, and a visit of ordinary size is never refused or dropped because of it.
+* Security: Web Bot Auth signature headers are forwarded whole or not at all. A request whose signature headers are longer than a signed agent sends is reported without them.
+* Privacy: in the query string of an automated visit, the value of each parameter whose name marks it as a credential or personal data (such as key, token, nonce, password or email) is replaced with "redacted" before the visit is queued.
+
 = 3.3.0 =
 * New: drafts from Citlyze. With Citlyze connected, a content draft sent from your workspace is saved here as a WordPress draft for you to review. Nothing is published and a published post is never changed.
 * New: "Drafts from Citlyze" on the Connect Citlyze screen, with a switch to turn it off, a "Check for drafts now" button and the drafts received recently.
@@ -259,6 +266,9 @@ If a database backup leaks, rotate the site key in Citlyze under AI Crawlers > I
 * Expanded crawler coverage while separating unconfirmed claims from verified totals.
 
 == Upgrade Notice ==
+
+= 3.3.1 =
+Limits how much the delivery queue can hold when requests carry oversized headers, and replaces the values of credential-named parameters in crawler query strings before they are queued. Recommended if Citlyze is connected.
 
 = 3.3.0 =
 With Citlyze connected, content drafts sent from your workspace now arrive as WordPress drafts. Nothing is published. You can switch it off on the Connect Citlyze screen.

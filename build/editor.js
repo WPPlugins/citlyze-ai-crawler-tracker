@@ -650,6 +650,7 @@
     return cursor === pathnameWithSearch.length;
   }
 
+  var say = (key, values) => values ? { key, values } : { key };
   var QUESTION_STARTERS = [
     "how",
     "what",
@@ -746,7 +747,8 @@
         status: "fail",
         points: 0,
         max: 25,
-        detail: "robots.txt did not answer or returned a server error. Crawlers treat that as a full block until it recovers."
+        detail: "robots.txt did not answer or returned a server error. Crawlers treat that as a full block until it recovers.",
+        message: say("crawlerAccess.unreachable")
       });
     } else {
       checks.push({
@@ -754,7 +756,8 @@
         status: uniqueBlocked.length === 0 ? "pass" : "fail",
         points: uniqueBlocked.length === 0 ? 25 : 0,
         max: 25,
-        detail: uniqueBlocked.length === 0 ? robotsText.trim() ? "No retrieval agents are blocked for this path." : "No robots.txt rules found, so nothing is blocked." : `Blocked in robots.txt: ${uniqueBlocked.slice(0, 4).join(", ")}`
+        detail: uniqueBlocked.length === 0 ? robotsText.trim() ? "No retrieval agents are blocked for this path." : "No robots.txt rules found, so nothing is blocked." : `Blocked in robots.txt: ${uniqueBlocked.slice(0, 4).join(", ")}`,
+        message: uniqueBlocked.length === 0 ? say(robotsText.trim() ? "crawlerAccess.noneBlocked" : "crawlerAccess.noRules") : say("crawlerAccess.blocked", { agents: uniqueBlocked.slice(0, 4).join(", ") })
       });
     }
     const headerNoindex = (input.xRobotsTag ?? "").toLowerCase().includes("noindex");
@@ -766,7 +769,8 @@
       status: noindex ? "fail" : "pass",
       points: noindex ? 0 : 15,
       max: 15,
-      detail: errorStatus ? `The page returned HTTP ${httpStatus}, so engines cannot index it.` : metaNoindex ? "This page carries a noindex directive." : headerNoindex ? "The X-Robots-Tag response header carries a noindex directive." : httpStatus ? `Reachable and indexable (HTTP ${httpStatus}).` : "Reachable and indexable."
+      detail: errorStatus ? `The page returned HTTP ${httpStatus}, so engines cannot index it.` : metaNoindex ? "This page carries a noindex directive." : headerNoindex ? "The X-Robots-Tag response header carries a noindex directive." : httpStatus ? `Reachable and indexable (HTTP ${httpStatus}).` : "Reachable and indexable.",
+      message: errorStatus ? say("indexable.httpError", { status: httpStatus ?? 0 }) : metaNoindex ? say("indexable.metaNoindex") : headerNoindex ? say("indexable.headerNoindex") : httpStatus ? say("indexable.okStatus", { status: httpStatus }) : say("indexable.ok")
     });
     const h1s = facts.h1s;
     const h1Ok = h1s.length === 1 && words(h1s[0]) >= 3;
@@ -775,7 +779,8 @@
       status: h1Ok ? "pass" : h1s.length === 0 ? "fail" : "warn",
       points: h1Ok ? 10 : h1s.length === 0 ? 0 : 5,
       max: 10,
-      detail: h1s.length === 0 ? "No H1 found." : h1s.length > 1 ? `${h1s.length} H1s found. Use one.` : words(h1s[0]) < 3 ? "The H1 is very short; name the thing and its category." : "One descriptive H1."
+      detail: h1s.length === 0 ? "No H1 found." : h1s.length > 1 ? `${h1s.length} H1s found. Use one.` : words(h1s[0]) < 3 ? "The H1 is very short; name the thing and its category." : "One descriptive H1.",
+      message: h1s.length === 0 ? say("singleH1.none") : h1s.length > 1 ? say("singleH1.many", { count: h1s.length }) : words(h1s[0]) < 3 ? say("singleH1.short") : say("singleH1.ok")
     });
     const headings = facts.subheadings;
     const questionHeadings = headings.filter(isQuestion);
@@ -786,7 +791,8 @@
       status: questionStatus,
       points: questionStatus === "pass" ? 12 : questionStatus === "warn" ? 6 : 0,
       max: 12,
-      detail: headings.length ? `${questionHeadings.length} of ${headings.length} subheadings are question-shaped (${Math.round(questionRatio * 100)}%).` : "No H2 or H3 subheadings found."
+      detail: headings.length ? `${questionHeadings.length} of ${headings.length} subheadings are question-shaped (${Math.round(questionRatio * 100)}%).` : "No H2 or H3 subheadings found.",
+      message: headings.length ? say("questionHeadings.ratio", { questions: questionHeadings.length, total: headings.length, ratio: Math.round(questionRatio * 100) / 100 }) : say("questionHeadings.none")
     });
     const answerBlocks = facts.answerBlocks;
     const answerStatus = answerBlocks >= 2 ? "pass" : answerBlocks === 1 ? "warn" : "fail";
@@ -795,7 +801,8 @@
       status: answerStatus,
       points: answerStatus === "pass" ? 15 : answerStatus === "warn" ? 7 : 0,
       max: 15,
-      detail: `${answerBlocks} heading${answerBlocks === 1 ? "" : "s"} followed by a ${ANSWER_MIN_WORDS} to ${ANSWER_MAX_WORDS} word answer.`
+      detail: `${answerBlocks} heading${answerBlocks === 1 ? "" : "s"} followed by a ${ANSWER_MIN_WORDS} to ${ANSWER_MAX_WORDS} word answer.`,
+      message: say("answerBlocks.count", { count: answerBlocks, min: ANSWER_MIN_WORDS, max: ANSWER_MAX_WORDS })
     });
     const entityTypes = facts.ldTypes.filter((type) => ENTITY_TYPES.includes(type));
     checks.push({
@@ -803,7 +810,8 @@
       status: entityTypes.length ? "pass" : "warn",
       points: entityTypes.length ? 10 : 0,
       max: 10,
-      detail: entityTypes.length ? `Entity markup found: ${entityTypes.slice(0, 4).join(", ")}.` : "No Organization, Product, or Article markup found."
+      detail: entityTypes.length ? `Entity markup found: ${entityTypes.slice(0, 4).join(", ")}.` : "No Organization, Product, or Article markup found.",
+      message: entityTypes.length ? say("structuredData.found", { types: entityTypes.slice(0, 4).join(", ") }) : say("structuredData.none")
     });
     const { tables, listItems: lists } = facts;
     const formatsOk = tables > 0 || lists >= 3;
@@ -812,7 +820,8 @@
       status: formatsOk ? "pass" : "warn",
       points: formatsOk ? 8 : 0,
       max: 8,
-      detail: formatsOk ? `${tables} table${tables === 1 ? "" : "s"} and ${lists} list item${lists === 1 ? "" : "s"}.` : "No tables and few list items. Comparative facts extract better as tables."
+      detail: formatsOk ? `${tables} table${tables === 1 ? "" : "s"} and ${lists} list item${lists === 1 ? "" : "s"}.` : "No tables and few list items. Comparative facts extract better as tables.",
+      message: formatsOk ? say("extractableFormats.counts", { tables, lists }) : say("extractableFormats.few")
     });
     const { title, metaDescription: description } = facts;
     const metaOk = title.length >= 15 && description.length >= 50;
@@ -821,7 +830,8 @@
       status: metaOk ? "pass" : "warn",
       points: metaOk ? 5 : 0,
       max: 5,
-      detail: !title ? "No title tag." : !description ? "No meta description." : metaOk ? `Title ${title.length} chars, description ${description.length} chars.` : "Title or description is very short."
+      detail: !title ? "No title tag." : !description ? "No meta description." : metaOk ? `Title ${title.length} chars, description ${description.length} chars.` : "Title or description is very short.",
+      message: !title ? say("titleAndDescription.noTitle") : !description ? say("titleAndDescription.noDescription") : metaOk ? say("titleAndDescription.lengths", { title: title.length, description: description.length }) : say("titleAndDescription.short")
     });
     const hasLlms = Boolean(llmsTxt && llmsTxt.trim().startsWith("#"));
     checks.push({
@@ -829,7 +839,8 @@
       status: "info",
       points: 0,
       max: 0,
-      detail: hasLlms ? "llms.txt found. No major engine documents reading it, so this is not scored." : "No llms.txt. Not scored: no major engine documents reading it."
+      detail: hasLlms ? "llms.txt found. No major engine documents reading it, so this is not scored." : "No llms.txt. Not scored: no major engine documents reading it.",
+      message: say(hasLlms ? "llmsTxt.found" : "llmsTxt.missing")
     });
     const max = checks.reduce((sum, check) => sum + check.max, 0);
     const earned = checks.reduce((sum, check) => sum + check.points, 0);
