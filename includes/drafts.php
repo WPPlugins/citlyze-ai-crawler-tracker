@@ -236,12 +236,16 @@ function citlyze_drafts_unlock() {
 
 /**
  * Fetch waiting drafts and save them. Returns array('result' => 'ok' |
- * 'unreachable' | 'rejected' | 'error' | 'busy' | 'off', 'received' => int).
+ * 'no_key' | 'unreachable' | 'rejected' | 'error' | 'busy' | 'off',
+ * 'received' => int).
  */
 function citlyze_drafts_fetch() {
     $settings = citlyze_crawler_settings();
     if (!citlyze_drafts_enabled() || !citlyze_crawler_is_configured($settings)) {
         return array('result' => 'off', 'received' => 0);
+    }
+    if (citlyze_crawler_signing_key($settings) === false) {
+        return array('result' => 'no_key', 'received' => 0);
     }
     if (!citlyze_drafts_lock()) {
         return array('result' => 'busy', 'received' => 0);
@@ -388,6 +392,8 @@ function citlyze_drafts_admin_notice() {
         $message = __('Setting saved.', 'citlyze-ai-crawler-tracker');
     } elseif ($status === 'rejected') {
         $message = __('Citlyze did not accept the request: check the key ID and signing secret.', 'citlyze-ai-crawler-tracker');
+    } elseif ($status === 'no_key') {
+        $message = __('Signing secret unreadable. Paste it again: tracking is paused until it is replaced.', 'citlyze-ai-crawler-tracker');
     } elseif ($status === 'unreachable') {
         $message = __('Citlyze could not be reached: check the tracker URL and outbound HTTP access.', 'citlyze-ai-crawler-tracker');
     } elseif ($status === 'busy') {

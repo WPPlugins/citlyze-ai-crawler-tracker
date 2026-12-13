@@ -191,7 +191,11 @@ function citlyze_ai_robots_trace() {
         $args = array_slice(array($output, $public), 0, max(1, (int) $callback['accepted_args']));
         ob_start();
         try {
-            $next = call_user_func_array($callback['function'], $args);
+            // A filter that calls do_robots() must not reach the plugins that
+            // print on do_robotstxt: see citlyze_ai_without_robots_printers().
+            $next = citlyze_ai_without_robots_printers(function () use ($callback, $args) {
+                return call_user_func_array($callback['function'], $args);
+            });
         } catch (Throwable $e) {
             $next = $output;
         }

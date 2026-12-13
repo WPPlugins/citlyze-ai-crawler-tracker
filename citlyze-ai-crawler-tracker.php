@@ -3,7 +3,7 @@
  * Plugin Name: AI Crawler Control by Citlyze – robots.txt, llms.txt & AEO Audit
  * Plugin URI: https://citlyze.com/integrations
  * Description: See which AI crawlers can read your site and what blocks the rest, choose AI crawler rules for the whole site or parts of it, get alerted when crawlers get blocked, check posts for AI answers, manage llms.txt, and connect Citlyze to track verified AI crawler visits and receive content drafts.
- * Version: 3.3.1
+ * Version: 3.3.2
  * Author: Citlyze
  * Author URI: https://citlyze.com
  * License: GPLv2 or later
@@ -18,7 +18,7 @@ if (!defined('ABSPATH')) {
 }
 
 const CITLYZE_CRAWLER_OPTION = 'citlyze_crawler_tracker_settings';
-const CITLYZE_CRAWLER_VERSION = '3.3.1';
+const CITLYZE_CRAWLER_VERSION = '3.3.2';
 const CITLYZE_CRAWLER_SCHEMA = '3';
 const CITLYZE_CRAWLER_DB_VERSION = '1';
 const CITLYZE_CRAWLER_DB_VERSION_OPTION = 'citlyze_crawler_db_version';
@@ -36,6 +36,9 @@ const CITLYZE_CRAWLER_QUEUE_CAP = 5000;
 const CITLYZE_CRAWLER_QUEUE_BYTES = 8388608;
 const CITLYZE_CRAWLER_EVENT_BYTES = 32000;
 const CITLYZE_CRAWLER_SMALL_EVENT_BYTES = 2048;
+// Measuring the queue reads every waiting event, so ordinary visits do it once
+// in this many. Between two checks they add 50 KB at most.
+const CITLYZE_CRAWLER_SIZE_CHECK_EVERY = 25;
 // Web Bot Auth: the signature headers of a signed agent fit well inside these.
 // A request with longer ones is reported without them, never with part of them.
 const CITLYZE_CRAWLER_SIGNATURE_BYTES = 4096;
@@ -588,6 +591,30 @@ function citlyze_crawler_request_host() {
 }
 
 /**
+ * At most $bytes bytes of a string, never ending inside a UTF-8 character:
+ * substr() counts bytes and can stop in the middle of one, and JSON encoding
+ * then refuses the value or replaces the broken bytes. ASCII text is cut
+ * exactly as substr() cuts it.
+ */
+function citlyze_crawler_cut_utf8($value, $bytes) {
+    $value = (string) $value;
+    if (strlen($value) <= $bytes) {
+        return $value;
+    }
+    $cut = (string) substr($value, 0, $bytes);
+    // A lead byte at the end with fewer continuation bytes than it announces
+    // is a character cut in two: drop what is left of it.
+    if (preg_match('/[\xC0-\xFF][\x80-\xBF]*\z/', $cut, $match)) {
+        $lead = ord($match[0][0]);
+        $length = $lead >= 0xF0 ? 4 : ($lead >= 0xE0 ? 3 : 2);
+        if (strlen($match[0]) < $length) {
+            $cut = (string) substr($cut, 0, -strlen($match[0]));
+        }
+    }
+    return $cut;
+}
+
+/**
  * The query-free request path, as the beacon requires it: leading slash, no
  * query string, no fragment, bounded length.
  *
@@ -608,7 +635,7 @@ function citlyze_crawler_request_path() {
     if ($path === '' || $path === false || substr($path, 0, 1) !== '/') {
         return '/';
     }
-    return substr($path, 0, 2048);
+    return citlyze_crawler_cut_utf8($path, 2048);
 }
 
 /** Name fragments that mark a query parameter as able to carry a credential
@@ -723,7 +750,9 @@ function citlyze_crawler_web_bot_auth($user_agent, $method, $path) {
     // verification; drop control characters instead, and leave out a value
     // that is too long rather than shorten it. Only the headers named here
     // are forwarded.
-    $headers = array('user-agent' => citlyze_crawler_header_value($user_agent, 1024));
+    // The user agent is always forwarded: past 1024 bytes it is shortened, and
+    // the cut never ends inside a character.
+    $headers = array('user-agent' => citlyze_crawler_cut_utf8(preg_replace('/[\x00-\x1f\x7f]/', '', (string) $user_agent), 1024));
     $safe_headers = array(
         'HTTP_ACCEPT' => 'accept',
         'HTTP_ACCEPT_ENCODING' => 'accept-encoding',
@@ -794,7 +823,7 @@ function citlyze_crawler_redirect_target($location, $request_host) {
     }
     if (substr($location, 0, 1) === '/' && substr($location, 0, 2) !== '//') {
         $cut = strcspn($location, '?#');
-        return substr($location, 0, min($cut, 2048));
+        return citlyze_crawler_cut_utf8(substr($location, 0, $cut), 2048);
     }
     $parts = wp_parse_url($location);
     if (!is_array($parts) || empty($parts['host']) || empty($parts['scheme'])) {
@@ -807,7 +836,7 @@ function citlyze_crawler_redirect_target($location, $request_host) {
     $host = strtolower($parts['host']);
     $same = preg_replace('/^www\./', '', $host) === preg_replace('/^www\./', '', (string) $request_host);
     if ($same) {
-        return isset($parts['path']) && $parts['path'] !== '' ? substr($parts['path'], 0, 2048) : '/';
+        return isset($parts['path']) && $parts['path'] !== '' ? citlyze_crawler_cut_utf8($parts['path'], 2048) : '/';
     }
     return $scheme . '://' . $host;
 }
@@ -950,10 +979,10 @@ function citlyze_crawler_build_event() {
         // Milliseconds as a float: a 32-bit PHP int cannot hold them.
         'occurredAt' => floor(microtime(true) * 1000),
         'host' => $host,
-        'userAgent' => substr($user_agent, 0, 1024),
-        'path' => substr($path, 0, 2048),
+        'userAgent' => citlyze_crawler_cut_utf8($user_agent, 1024),
+        'path' => citlyze_crawler_cut_utf8($path, 2048),
         'visitorIp' => substr(citlyze_crawler_visitor_ip(), 0, 64),
-        'referrer' => $is_ai_referral ? substr($referrer, 0, 2048) : '',
+        'referrer' => $is_ai_referral ? citlyze_crawler_cut_utf8($referrer, 2048) : '',
         'status' => $status,
         'method' => $method,
     );
@@ -1005,7 +1034,8 @@ function citlyze_crawler_on_shutdown() {
 }
 // Late on shutdown: after WordPress flushed its output buffers (priority 1),
 // with the final status code set. The only work done here for the visitor's
-// request is one local insert; delivery happens after the response.
+// request is local: a count and an insert, and now and then, while delivery is
+// failing, a look at the queue's size. Delivery happens after the response.
 add_action('shutdown', 'citlyze_crawler_on_shutdown', 1000);
 
 /* -------------------------------- Queue --------------------------------- */
@@ -1080,11 +1110,9 @@ function citlyze_crawler_enqueue($event) {
     // this event is the one dropped. The count is what was really removed:
     // it used to report the whole excess even when fewer rows could go, and
     // the queue then grew past its cap.
-    $totals = $wpdb->get_row("SELECT COUNT(*) AS events, COALESCE(SUM(LENGTH(payload)), 0) AS bytes FROM {$table}", ARRAY_A); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-    $count = is_array($totals) ? (int) $totals['events'] : 0;
-    $bytes = is_array($totals) ? (int) $totals['bytes'] : 0;
+    $count = (int) $wpdb->get_var("SELECT COUNT(*) FROM {$table}"); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
     $size = strlen($payload);
-    if ($bytes + $size > CITLYZE_CRAWLER_QUEUE_BYTES) {
+    if (citlyze_crawler_size_check_due($count, $size) && citlyze_crawler_queue_bytes() + $size > CITLYZE_CRAWLER_QUEUE_BYTES) {
         // Room is made by dropping the largest waiting events. When that is
         // not enough (the rest is in batches being delivered), a large event
         // is the one dropped; a small one still goes in, under the count
@@ -1114,6 +1142,26 @@ function citlyze_crawler_enqueue($event) {
 }
 
 /**
+ * Whether this event has the queue measured before it goes in. Never while
+ * too few events wait for their size to matter, which is always the case when
+ * delivery works. Past that, every large event does, because it can be refused
+ * for size; an ordinary visit goes in either way and takes its turn.
+ */
+function citlyze_crawler_size_check_due($count, $size) {
+    if (($count + 1) * CITLYZE_CRAWLER_EVENT_BYTES <= CITLYZE_CRAWLER_QUEUE_BYTES) {
+        return false;
+    }
+    return $size > CITLYZE_CRAWLER_SMALL_EVENT_BYTES || $count % CITLYZE_CRAWLER_SIZE_CHECK_EVERY === 1;
+}
+
+/** What the waiting events add up to. Reads all of them: see the check above. */
+function citlyze_crawler_queue_bytes() {
+    global $wpdb;
+    $table = citlyze_crawler_queue_table();
+    return (int) $wpdb->get_var("SELECT COALESCE(SUM(LENGTH(payload)), 0) FROM {$table}"); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+}
+
+/**
  * Makes room when the queue is over its size limit, by dropping the largest
  * events not yet in a batch. Only events larger than an ordinary crawler
  * visit can go this way: a visit of ordinary size is never dropped for size.
@@ -1127,8 +1175,7 @@ function citlyze_crawler_trim_queue($needed) {
         if ($deleted > 0) {
             citlyze_crawler_note_dropped($deleted);
         }
-        $bytes = (int) $wpdb->get_var("SELECT COALESCE(SUM(LENGTH(payload)), 0) FROM {$table}"); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-        if ($bytes + (int) $needed <= CITLYZE_CRAWLER_QUEUE_BYTES) {
+        if (citlyze_crawler_queue_bytes() + (int) $needed <= CITLYZE_CRAWLER_QUEUE_BYTES) {
             return true;
         }
         if ($deleted === 0) {
@@ -1213,7 +1260,12 @@ function citlyze_crawler_signed_headers($settings, $signing_key, $body, $nonce) 
     );
 }
 
-/** The next batch to send: a pending retry first, else fresh events. */
+/**
+ * The next batch to send: a pending retry first, else fresh events. False
+ * when the queue could not be read or a batch could not be claimed: nothing
+ * is sent then, since rows the claim did not mark could be sent again later
+ * under another nonce.
+ */
 function citlyze_crawler_next_batch() {
     global $wpdb;
     $table = citlyze_crawler_queue_table();
@@ -1224,7 +1276,10 @@ function citlyze_crawler_next_batch() {
         return array('nonce' => $retry, 'rows' => is_array($rows) ? $rows : array());
     }
     $rows = $wpdb->get_results($wpdb->prepare("SELECT id, payload, attempts FROM {$table} WHERE batch_nonce = '' ORDER BY id ASC LIMIT %d", CITLYZE_CRAWLER_BATCH_EVENTS), ARRAY_A); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-    if (!is_array($rows) || count($rows) === 0) {
+    if (!is_array($rows)) {
+        return false;
+    }
+    if (count($rows) === 0) {
         return null;
     }
     $picked = array();
@@ -1241,8 +1296,18 @@ function citlyze_crawler_next_batch() {
     // under the same nonce, so the tracker can recognize one it already took.
     $nonce = str_replace('-', '', wp_generate_uuid4());
     $ids = implode(',', array_map('intval', wp_list_pluck($picked, 'id')));
-    $wpdb->query($wpdb->prepare("UPDATE {$table} SET batch_nonce = %s WHERE batch_nonce = '' AND id IN ({$ids})", $nonce)); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-    return array('nonce' => $nonce, 'rows' => $picked);
+    $claimed = $wpdb->query($wpdb->prepare("UPDATE {$table} SET batch_nonce = %s WHERE batch_nonce = '' AND id IN ({$ids})", $nonce)); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+    if ($claimed === false || (int) $claimed === 0) {
+        return false;
+    }
+    // Only the rows stored under the nonce are sent: if the claim marked
+    // fewer than were picked, the rest stay unclaimed and wait for a batch of
+    // their own, and a retry of this one resends exactly what was sent.
+    $rows = $wpdb->get_results($wpdb->prepare("SELECT id, payload, attempts FROM {$table} WHERE batch_nonce = %s ORDER BY id ASC", $nonce), ARRAY_A); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+    if (!is_array($rows) || count($rows) === 0) {
+        return false;
+    }
+    return array('nonce' => $nonce, 'rows' => $rows);
 }
 
 function citlyze_crawler_delete_batch($nonce) {
@@ -1278,7 +1343,13 @@ function citlyze_crawler_flush_queue() {
         return;
     }
     $signing_key = citlyze_crawler_signing_key($settings);
-    if ($signing_key === false || !citlyze_crawler_acquire_lock()) {
+    if ($signing_key === false) {
+        // An unreadable secret (the site's salts changed) sends nothing until
+        // it is pasted again. Waiting events still expire after their day.
+        citlyze_crawler_expire_queue();
+        return;
+    }
+    if (!citlyze_crawler_acquire_lock()) {
         return;
     }
     $GLOBALS['citlyze_crawler_flushing'] = true;
@@ -1289,6 +1360,10 @@ function citlyze_crawler_flush_queue() {
         $page_cache = citlyze_crawler_detect_page_cache();
         for ($round = 0; $round < 20 && microtime(true) - $started < 20; $round += 1) {
             $batch = citlyze_crawler_next_batch();
+            if ($batch === false) {
+                citlyze_crawler_update_state(array('last_error' => 'queue_error'));
+                break;
+            }
             if ($batch === null || count($batch['rows']) === 0) {
                 break;
             }
@@ -1602,8 +1677,9 @@ function citlyze_crawler_test_event() {
     $settings = citlyze_crawler_settings();
     // Without a signing key, build_request() returns false and the status
     // would fall through as 'unreachable', pointing the customer at their
-    // firewall when the real problem is an unsaved secret.
-    $status = citlyze_crawler_has_signing_key($settings) ? 'unreachable' : 'no_key';
+    // firewall when the real problem is a secret that was never saved or can
+    // no longer be read.
+    $status = citlyze_crawler_signing_key($settings) !== false ? 'unreachable' : 'no_key';
     if (
         $status !== 'no_key' &&
         !empty($settings['endpoint']) &&
@@ -1639,6 +1715,11 @@ function citlyze_crawler_test_event() {
                     $status = 'connected';
                 } elseif ($code === 401 || $code === 403) {
                     $status = 'rejected';
+                } elseif ($code === 400 || $code === 413 || $code === 429 || $code >= 500) {
+                    // The tracker answered, so the network is fine. Other
+                    // answers, such as a 404, keep 'unreachable': whatever
+                    // answered at that address is not the tracker.
+                    $status = 'server_error';
                 }
             }
         }
@@ -1668,6 +1749,8 @@ function citlyze_crawler_test_status_notice() {
         add_settings_error(CITLYZE_CRAWLER_OPTION, 'citlyze_crawler_test_ok', __('Connected: signature accepted.', 'citlyze-ai-crawler-tracker'), 'success');
     } elseif ($status === 'rejected') {
         add_settings_error(CITLYZE_CRAWLER_OPTION, 'citlyze_crawler_test_rejected', __('Rejected: check the key ID and signing secret.', 'citlyze-ai-crawler-tracker'), 'error');
+    } elseif ($status === 'server_error') {
+        add_settings_error(CITLYZE_CRAWLER_OPTION, 'citlyze_crawler_test_server_error', __('The tracker answered with an error. Try again in a few minutes.', 'citlyze-ai-crawler-tracker'), 'error');
     } elseif ($status === 'unreachable') {
         add_settings_error(CITLYZE_CRAWLER_OPTION, 'citlyze_crawler_test_unreachable', __('Unreachable: check the endpoint URL and outbound HTTP access.', 'citlyze-ai-crawler-tracker'), 'error');
     } elseif ($status === 'no_key') {
@@ -1704,6 +1787,7 @@ function citlyze_crawler_settings_page() {
         'rejected_key' => __('the tracker rejected the key ID or signing secret', 'citlyze-ai-crawler-tracker'),
         'rejected_batch' => __('the tracker refused a batch as malformed', 'citlyze-ai-crawler-tracker'),
         'server_error' => __('the tracker returned an error; events are retried', 'citlyze-ai-crawler-tracker'),
+        'queue_error' => __('this site could not update its event queue; events are retried', 'citlyze-ai-crawler-tracker'),
     );
     ?>
     <div class="wrap">
@@ -1801,9 +1885,7 @@ function citlyze_crawler_settings_page() {
         if (function_exists('citlyze_drafts_settings_section')) {
             citlyze_drafts_settings_section();
         }
-        if (function_exists('citlyze_admin_footer')) {
-            citlyze_admin_footer();
-        }
+        citlyze_admin_footer();
         ?>
     </div>
     <?php

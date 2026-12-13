@@ -461,9 +461,25 @@ function citlyze_llms_txt_page() {
     if (!current_user_can('manage_options')) {
         return;
     }
+    // With WordPress in a subfolder, this screen checks the llms.txt inside that
+    // folder, which is also where this plugin serves one, while the editor's AI
+    // readiness check reads the one at the domain root. The notice sits outside the screen's script container,
+    // which replaces everything inside it.
+    $in_subfolder = function_exists('citlyze_ai_home_in_subfolder') && citlyze_ai_home_in_subfolder()
+        && function_exists('citlyze_editor_root_url');
     ?>
     <div class="wrap citlyze-wrap">
         <h1><?php echo esc_html__('llms.txt', 'citlyze-ai-crawler-tracker'); ?></h1>
+        <?php if ($in_subfolder) : ?>
+            <div class="notice notice-warning inline"><p><?php
+                echo esc_html(sprintf(
+                    /* translators: 1: the llms.txt address inside the subfolder, which this screen checks. 2: the llms.txt address at the domain root. */
+                    __('WordPress runs in a subfolder, so this screen checks %1$s. Most tools that read llms.txt look for it at your domain root, %2$s, and so does the AI readiness check in the editor. Put a copy at that address so they can find it.', 'citlyze-ai-crawler-tracker'),
+                    citlyze_llms_url(),
+                    citlyze_editor_root_url('/llms.txt')
+                ));
+            ?></p></div>
+        <?php endif; ?>
         <div id="citlyze-llms-txt" class="citlyze-app">
             <p class="citlyze-loading"><?php echo esc_html__('Looking for your llms.txt…', 'citlyze-ai-crawler-tracker'); ?></p>
         </div>

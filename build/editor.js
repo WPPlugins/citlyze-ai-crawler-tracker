@@ -650,7 +650,38 @@
     return cursor === pathnameWithSearch.length;
   }
 
-  var say = (key, values) => values ? { key, values } : { key };
+  var counted = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
+  var ENGLISH = {
+    "crawlerAccess.unreachable": () => "robots.txt did not answer or returned a server error. Crawlers treat that as a full block until it recovers.",
+    "crawlerAccess.noneBlocked": () => "No retrieval agents are blocked for this path.",
+    "crawlerAccess.noRules": () => "No robots.txt rules found, so nothing is blocked.",
+    "crawlerAccess.blocked": (v) => `Blocked in robots.txt: ${v.agents}`,
+    "indexable.httpError": (v) => `The page returned HTTP ${v.status}, so engines cannot index it.`,
+    "indexable.metaNoindex": () => "This page carries a noindex directive.",
+    "indexable.headerNoindex": () => "The X-Robots-Tag response header carries a noindex directive.",
+    "indexable.okStatus": (v) => `Reachable and indexable (HTTP ${v.status}).`,
+    "indexable.ok": () => "Reachable and indexable.",
+    "singleH1.none": () => "No H1 found.",
+    "singleH1.many": (v) => `${v.count} H1s found. Use one.`,
+    "singleH1.short": () => "The H1 is very short; name the thing and its category.",
+    "singleH1.ok": () => "One descriptive H1.",
+    "questionHeadings.ratio": (v) => `${v.questions} of ${v.total} subheadings are question-shaped (${Math.round(Number(v.ratio) * 100)}%).`,
+    "questionHeadings.none": () => "No H2 or H3 subheadings found.",
+    "answerBlocks.count": (v) => `${counted(v.count, "heading")} followed by a ${v.min} to ${v.max} word answer.`,
+    "structuredData.found": (v) => `Entity markup found: ${v.types}.`,
+    "structuredData.none": () => "No Organization, Product, or Article markup found.",
+    "extractableFormats.counts": (v) => `${counted(v.tables, "table")} and ${counted(v.lists, "list item")}.`,
+    "extractableFormats.few": () => "No tables and few list items. Comparative facts extract better as tables.",
+    "titleAndDescription.noTitle": () => "No title tag.",
+    "titleAndDescription.noDescription": () => "No meta description.",
+    "titleAndDescription.lengths": (v) => `Title ${v.title} chars, description ${v.description} chars.`,
+    "titleAndDescription.short": () => "Title or description is very short.",
+    "llmsTxt.found": () => "llms.txt found. No major engine documents reading it, so this is not scored.",
+    "llmsTxt.missing": () => "No llms.txt. Not scored: no major engine documents reading it."
+  };
+  function say(key, values) {
+    return { detail: ENGLISH[key](values ?? {}), message: values ? { key, values } : { key } };
+  }
   var QUESTION_STARTERS = [
     "how",
     "what",
@@ -678,11 +709,14 @@
     "person",
     "breadcrumblist"
   ];
+  var CONTRACTED_STARTER = /^(?:(how|what|when|where|which|who|why)['’](?:s|re|d|ll|ve)|(is|are)n['’]t)$/;
   function isQuestion(heading) {
     const text = heading.trim().toLowerCase();
     if (!text) return false;
     if (/[?？؟]$/.test(text)) return true;
-    const first = text.split(/\s+/)[0]?.replace(/[^a-z]/g, "") ?? "";
+    const opening = text.split(/\s+/)[0] ?? "";
+    const contracted = CONTRACTED_STARTER.exec(opening.replace(/^[^a-z]+|[^a-z]+$/g, ""));
+    const first = contracted?.[1] ?? contracted?.[2] ?? opening.replace(/[^a-z]/g, "");
     return QUESTION_STARTERS.includes(first);
   }
   function isBlocked(robots, token, path) {
@@ -747,8 +781,7 @@
         status: "fail",
         points: 0,
         max: 25,
-        detail: "robots.txt did not answer or returned a server error. Crawlers treat that as a full block until it recovers.",
-        message: say("crawlerAccess.unreachable")
+        ...say("crawlerAccess.unreachable")
       });
     } else {
       checks.push({
@@ -756,8 +789,7 @@
         status: uniqueBlocked.length === 0 ? "pass" : "fail",
         points: uniqueBlocked.length === 0 ? 25 : 0,
         max: 25,
-        detail: uniqueBlocked.length === 0 ? robotsText.trim() ? "No retrieval agents are blocked for this path." : "No robots.txt rules found, so nothing is blocked." : `Blocked in robots.txt: ${uniqueBlocked.slice(0, 4).join(", ")}`,
-        message: uniqueBlocked.length === 0 ? say(robotsText.trim() ? "crawlerAccess.noneBlocked" : "crawlerAccess.noRules") : say("crawlerAccess.blocked", { agents: uniqueBlocked.slice(0, 4).join(", ") })
+        ...uniqueBlocked.length === 0 ? say(robotsText.trim() ? "crawlerAccess.noneBlocked" : "crawlerAccess.noRules") : say("crawlerAccess.blocked", { agents: uniqueBlocked.slice(0, 4).join(", ") })
       });
     }
     const headerNoindex = (input.xRobotsTag ?? "").toLowerCase().includes("noindex");
@@ -769,8 +801,7 @@
       status: noindex ? "fail" : "pass",
       points: noindex ? 0 : 15,
       max: 15,
-      detail: errorStatus ? `The page returned HTTP ${httpStatus}, so engines cannot index it.` : metaNoindex ? "This page carries a noindex directive." : headerNoindex ? "The X-Robots-Tag response header carries a noindex directive." : httpStatus ? `Reachable and indexable (HTTP ${httpStatus}).` : "Reachable and indexable.",
-      message: errorStatus ? say("indexable.httpError", { status: httpStatus ?? 0 }) : metaNoindex ? say("indexable.metaNoindex") : headerNoindex ? say("indexable.headerNoindex") : httpStatus ? say("indexable.okStatus", { status: httpStatus }) : say("indexable.ok")
+      ...errorStatus ? say("indexable.httpError", { status: httpStatus ?? 0 }) : metaNoindex ? say("indexable.metaNoindex") : headerNoindex ? say("indexable.headerNoindex") : httpStatus ? say("indexable.okStatus", { status: httpStatus }) : say("indexable.ok")
     });
     const h1s = facts.h1s;
     const h1Ok = h1s.length === 1 && words(h1s[0]) >= 3;
@@ -779,8 +810,7 @@
       status: h1Ok ? "pass" : h1s.length === 0 ? "fail" : "warn",
       points: h1Ok ? 10 : h1s.length === 0 ? 0 : 5,
       max: 10,
-      detail: h1s.length === 0 ? "No H1 found." : h1s.length > 1 ? `${h1s.length} H1s found. Use one.` : words(h1s[0]) < 3 ? "The H1 is very short; name the thing and its category." : "One descriptive H1.",
-      message: h1s.length === 0 ? say("singleH1.none") : h1s.length > 1 ? say("singleH1.many", { count: h1s.length }) : words(h1s[0]) < 3 ? say("singleH1.short") : say("singleH1.ok")
+      ...h1s.length === 0 ? say("singleH1.none") : h1s.length > 1 ? say("singleH1.many", { count: h1s.length }) : words(h1s[0]) < 3 ? say("singleH1.short") : say("singleH1.ok")
     });
     const headings = facts.subheadings;
     const questionHeadings = headings.filter(isQuestion);
@@ -791,8 +821,7 @@
       status: questionStatus,
       points: questionStatus === "pass" ? 12 : questionStatus === "warn" ? 6 : 0,
       max: 12,
-      detail: headings.length ? `${questionHeadings.length} of ${headings.length} subheadings are question-shaped (${Math.round(questionRatio * 100)}%).` : "No H2 or H3 subheadings found.",
-      message: headings.length ? say("questionHeadings.ratio", { questions: questionHeadings.length, total: headings.length, ratio: Math.round(questionRatio * 100) / 100 }) : say("questionHeadings.none")
+      ...headings.length ? say("questionHeadings.ratio", { questions: questionHeadings.length, total: headings.length, ratio: Math.round(questionRatio * 100) / 100 }) : say("questionHeadings.none")
     });
     const answerBlocks = facts.answerBlocks;
     const answerStatus = answerBlocks >= 2 ? "pass" : answerBlocks === 1 ? "warn" : "fail";
@@ -801,8 +830,7 @@
       status: answerStatus,
       points: answerStatus === "pass" ? 15 : answerStatus === "warn" ? 7 : 0,
       max: 15,
-      detail: `${answerBlocks} heading${answerBlocks === 1 ? "" : "s"} followed by a ${ANSWER_MIN_WORDS} to ${ANSWER_MAX_WORDS} word answer.`,
-      message: say("answerBlocks.count", { count: answerBlocks, min: ANSWER_MIN_WORDS, max: ANSWER_MAX_WORDS })
+      ...say("answerBlocks.count", { count: answerBlocks, min: ANSWER_MIN_WORDS, max: ANSWER_MAX_WORDS })
     });
     const entityTypes = facts.ldTypes.filter((type) => ENTITY_TYPES.includes(type));
     checks.push({
@@ -810,8 +838,7 @@
       status: entityTypes.length ? "pass" : "warn",
       points: entityTypes.length ? 10 : 0,
       max: 10,
-      detail: entityTypes.length ? `Entity markup found: ${entityTypes.slice(0, 4).join(", ")}.` : "No Organization, Product, or Article markup found.",
-      message: entityTypes.length ? say("structuredData.found", { types: entityTypes.slice(0, 4).join(", ") }) : say("structuredData.none")
+      ...entityTypes.length ? say("structuredData.found", { types: entityTypes.slice(0, 4).join(", ") }) : say("structuredData.none")
     });
     const { tables, listItems: lists } = facts;
     const formatsOk = tables > 0 || lists >= 3;
@@ -820,8 +847,7 @@
       status: formatsOk ? "pass" : "warn",
       points: formatsOk ? 8 : 0,
       max: 8,
-      detail: formatsOk ? `${tables} table${tables === 1 ? "" : "s"} and ${lists} list item${lists === 1 ? "" : "s"}.` : "No tables and few list items. Comparative facts extract better as tables.",
-      message: formatsOk ? say("extractableFormats.counts", { tables, lists }) : say("extractableFormats.few")
+      ...formatsOk ? say("extractableFormats.counts", { tables, lists }) : say("extractableFormats.few")
     });
     const { title, metaDescription: description } = facts;
     const metaOk = title.length >= 15 && description.length >= 50;
@@ -830,8 +856,7 @@
       status: metaOk ? "pass" : "warn",
       points: metaOk ? 5 : 0,
       max: 5,
-      detail: !title ? "No title tag." : !description ? "No meta description." : metaOk ? `Title ${title.length} chars, description ${description.length} chars.` : "Title or description is very short.",
-      message: !title ? say("titleAndDescription.noTitle") : !description ? say("titleAndDescription.noDescription") : metaOk ? say("titleAndDescription.lengths", { title: title.length, description: description.length }) : say("titleAndDescription.short")
+      ...!title ? say("titleAndDescription.noTitle") : !description ? say("titleAndDescription.noDescription") : metaOk ? say("titleAndDescription.lengths", { title: title.length, description: description.length }) : say("titleAndDescription.short")
     });
     const hasLlms = Boolean(llmsTxt && llmsTxt.trim().startsWith("#"));
     checks.push({
@@ -839,8 +864,7 @@
       status: "info",
       points: 0,
       max: 0,
-      detail: hasLlms ? "llms.txt found. No major engine documents reading it, so this is not scored." : "No llms.txt. Not scored: no major engine documents reading it.",
-      message: say(hasLlms ? "llmsTxt.found" : "llmsTxt.missing")
+      ...say(hasLlms ? "llmsTxt.found" : "llmsTxt.missing")
     });
     const max = checks.reduce((sum, check) => sum + check.max, 0);
     const earned = checks.reduce((sum, check) => sum + check.points, 0);
@@ -857,16 +881,24 @@
   var CHECK_COPY = {
     crawlerAccess: {
       label: () => __("AI crawler access", "citlyze-ai-crawler-tracker"),
-      result: (check, context) => {
-        if (check.status === "pass") {
-          return context.robotsTxt ? __("No AI search or assistant crawler is blocked for this page.", "citlyze-ai-crawler-tracker") : __("No robots.txt found, so nothing is blocked.", "citlyze-ai-crawler-tracker");
+      result: (key, values, context) => {
+        switch (key) {
+          case "crawlerAccess.unreachable":
+            return sprintf(
+              __(
+                "Your robots.txt fails to load (HTTP %d). Crawlers treat a failing robots.txt as a request to stay away from the whole site until it loads again.",
+                "citlyze-ai-crawler-tracker"
+              ),
+              context.robotsStatus ?? 0
+            );
+          case "crawlerAccess.blocked":
+            return sprintf(
+              __("robots.txt blocks these AI crawlers from this page: %s.", "citlyze-ai-crawler-tracker"),
+              values.agents
+            );
+          default:
+            return context.robotsTxt ? __("No AI search or assistant crawler is blocked for this page.", "citlyze-ai-crawler-tracker") : __("No robots.txt found, so nothing is blocked.", "citlyze-ai-crawler-tracker");
         }
-        const robots = context.robotsTxt ?? "";
-        const blocked = [...new Set(RETRIEVAL_TOKENS.filter((token) => isBlocked(robots, token, context.pathname)))];
-        return sprintf(
-          __("robots.txt blocks these AI crawlers from this page: %s.", "citlyze-ai-crawler-tracker"),
-          blocked.slice(0, 4).join(", ")
-        );
       },
       fix: () => __(
         "Open Citlyze > AI crawler access to see which rule blocks them and where it comes from.",
@@ -875,36 +907,37 @@
     },
     indexable: {
       label: () => __("Indexable", "citlyze-ai-crawler-tracker"),
-      result: (check, context) => {
-        if (check.status === "pass") {
-          return __("Search engines and AI crawlers may index this page.", "citlyze-ai-crawler-tracker");
+      result: (key, values) => {
+        switch (key) {
+          case "indexable.httpError":
+            return sprintf(__("The page answered with HTTP %d.", "citlyze-ai-crawler-tracker"), values.status);
+          case "indexable.metaNoindex":
+            return __("This page tells search engines not to index it (noindex).", "citlyze-ai-crawler-tracker");
+          case "indexable.headerNoindex":
+            return __("The server sends a noindex header for this page.", "citlyze-ai-crawler-tracker");
+          default:
+            return __("Search engines and AI crawlers may index this page.", "citlyze-ai-crawler-tracker");
         }
-        if (context.httpStatus !== null && context.httpStatus >= 400) {
-          return sprintf(__("The page answered with HTTP %d.", "citlyze-ai-crawler-tracker"), context.httpStatus);
-        }
-        if (context.facts.robotsMeta.includes("noindex")) {
-          return __("This page tells search engines not to index it (noindex).", "citlyze-ai-crawler-tracker");
-        }
-        return __("The server sends a noindex header for this page.", "citlyze-ai-crawler-tracker");
       },
       fix: () => __("Look for a noindex option in this post's SEO settings.", "citlyze-ai-crawler-tracker")
     },
     singleH1: {
       label: () => __("One clear H1", "citlyze-ai-crawler-tracker"),
-      result: (_check, context) => {
-        const h1s = context.facts.h1s;
-        if (h1s.length === 0) return __("No H1 heading found.", "citlyze-ai-crawler-tracker");
-        if (h1s.length > 1) {
-          return sprintf(
-            // translators: %d: number of H1 headings on the page (two or more).
-            _n("%d H1 heading found. Use one.", "%d H1 headings found. Use one.", h1s.length, "citlyze-ai-crawler-tracker"),
-            h1s.length
-          );
+      result: (key, values) => {
+        switch (key) {
+          case "singleH1.none":
+            return __("No H1 heading found.", "citlyze-ai-crawler-tracker");
+          case "singleH1.many":
+            return sprintf(
+              // translators: %d: number of H1 headings on the page (two or more).
+              _n("%d H1 heading found. Use one.", "%d H1 headings found. Use one.", Number(values.count), "citlyze-ai-crawler-tracker"),
+              values.count
+            );
+          case "singleH1.short":
+            return __("The H1 is very short.", "citlyze-ai-crawler-tracker");
+          default:
+            return __("One descriptive H1.", "citlyze-ai-crawler-tracker");
         }
-        if (words(h1s[0]) < 3) {
-          return __("The H1 is very short.", "citlyze-ai-crawler-tracker");
-        }
-        return __("One descriptive H1.", "citlyze-ai-crawler-tracker");
       },
       fix: () => __(
         "Most themes print the post title as the H1. Keep headings inside the post at H2 and below, and make the title say what the page is about.",
@@ -913,16 +946,11 @@
     },
     questionHeadings: {
       label: () => __("Question-shaped headings", "citlyze-ai-crawler-tracker"),
-      result: (_check, context) => {
-        const headings = context.facts.subheadings;
-        if (headings.length === 0) return __("No H2 or H3 subheadings.", "citlyze-ai-crawler-tracker");
-        const questions = headings.filter((heading) => isQuestion(heading)).length;
-        return sprintf(
-          __("%1$d of %2$d subheadings are phrased as questions.", "citlyze-ai-crawler-tracker"),
-          questions,
-          headings.length
-        );
-      },
+      result: (key, values) => key === "questionHeadings.none" ? __("No H2 or H3 subheadings.", "citlyze-ai-crawler-tracker") : sprintf(
+        __("%1$d of %2$d subheadings are phrased as questions.", "citlyze-ai-crawler-tracker"),
+        values.questions,
+        values.total
+      ),
       fix: () => __(
         'Phrase a few H2s the way people ask, for example "How long does delivery take?"',
         "citlyze-ai-crawler-tracker"
@@ -930,16 +958,16 @@
     },
     answerBlocks: {
       label: () => __("Short answers under headings", "citlyze-ai-crawler-tracker"),
-      result: (_check, context) => sprintf(
+      result: (_key, values) => sprintf(
         _n(
           "%1$d heading is followed by a %2$d to %3$d word answer.",
           "%1$d headings are followed by a %2$d to %3$d word answer.",
-          context.facts.answerBlocks,
+          Number(values.count),
           "citlyze-ai-crawler-tracker"
         ),
-        context.facts.answerBlocks,
-        ANSWER_MIN_WORDS,
-        ANSWER_MAX_WORDS
+        values.count,
+        values.min,
+        values.max
       ),
       fix: () => sprintf(
         __(
@@ -952,13 +980,7 @@
     },
     structuredData: {
       label: () => __("Entity structured data", "citlyze-ai-crawler-tracker"),
-      result: (check, context) => {
-        if (check.status !== "pass") {
-          return __("No Organization, Product, Article or similar schema markup found.", "citlyze-ai-crawler-tracker");
-        }
-        const found = context.facts.ldTypes.filter((type) => ENTITY_TYPES.includes(type));
-        return sprintf(__("Schema markup found: %s.", "citlyze-ai-crawler-tracker"), found.slice(0, 4).join(", "));
-      },
+      result: (key, values) => key === "structuredData.found" ? sprintf(__("Schema markup found: %s.", "citlyze-ai-crawler-tracker"), values.types) : __("No Organization, Product, Article or similar schema markup found.", "citlyze-ai-crawler-tracker"),
       fix: () => __(
         "Your SEO plugin can add Article and Organization schema; check that it is turned on for this post type.",
         "citlyze-ai-crawler-tracker"
@@ -966,11 +988,7 @@
     },
     extractableFormats: {
       label: () => __("Tables and lists", "citlyze-ai-crawler-tracker"),
-      result: (check, context) => check.status === "pass" ? sprintf(
-        __("Tables: %1$d. List items: %2$d.", "citlyze-ai-crawler-tracker"),
-        context.facts.tables,
-        context.facts.listItems
-      ) : __("No tables and few list items.", "citlyze-ai-crawler-tracker"),
+      result: (key, values) => key === "extractableFormats.counts" ? sprintf(__("Tables: %1$d. List items: %2$d.", "citlyze-ai-crawler-tracker"), values.tables, values.lists) : __("No tables and few list items.", "citlyze-ai-crawler-tracker"),
       fix: () => __(
         "Put comparisons in a table and steps in a list; AI answers quote them more easily than long paragraphs.",
         "citlyze-ai-crawler-tracker"
@@ -978,24 +996,27 @@
     },
     titleAndDescription: {
       label: () => __("Title and meta description", "citlyze-ai-crawler-tracker"),
-      result: (check, context) => {
-        const { title, metaDescription } = context.facts;
-        if (!title) return __("No title tag.", "citlyze-ai-crawler-tracker");
-        if (!metaDescription) return __("No meta description.", "citlyze-ai-crawler-tracker");
-        if (check.status !== "pass") {
-          return __("The title or meta description is very short.", "citlyze-ai-crawler-tracker");
+      result: (key, values) => {
+        switch (key) {
+          case "titleAndDescription.noTitle":
+            return __("No title tag.", "citlyze-ai-crawler-tracker");
+          case "titleAndDescription.noDescription":
+            return __("No meta description.", "citlyze-ai-crawler-tracker");
+          case "titleAndDescription.short":
+            return __("The title or meta description is very short.", "citlyze-ai-crawler-tracker");
+          default:
+            return sprintf(
+              __("Title %1$d characters, description %2$d characters.", "citlyze-ai-crawler-tracker"),
+              values.title,
+              values.description
+            );
         }
-        return sprintf(
-          __("Title %1$d characters, description %2$d characters.", "citlyze-ai-crawler-tracker"),
-          title.length,
-          metaDescription.length
-        );
       },
       fix: () => __("Write a meta description for this post in your SEO plugin.", "citlyze-ai-crawler-tracker")
     },
     llmsTxt: {
       label: () => __("llms.txt", "citlyze-ai-crawler-tracker"),
-      result: (check) => check.detail.startsWith("llms.txt found") ? __(
+      result: (key) => key === "llmsTxt.found" ? __(
         "llms.txt found. Not scored: no major AI engine documents reading it.",
         "citlyze-ai-crawler-tracker"
       ) : __("No llms.txt. Not scored: no major AI engine documents reading it.", "citlyze-ai-crawler-tracker"),
@@ -1007,7 +1028,7 @@
   }
   function checkResult(check, context) {
     const copy = CHECK_COPY[check.id];
-    return copy ? copy.result(check, context) : check.detail;
+    return copy ? copy.result(check.message.key, check.message.values ?? {}, context) : check.detail;
   }
   function checkFix(check) {
     if (check.status === "pass" || check.status === "info") return "";
@@ -1036,7 +1057,7 @@
   function plainText(html) {
     if (!html) return "";
     const doc = new DOMParser().parseFromString(`<!doctype html><html><body>${html}</body></html>`, "text/html");
-    return (doc.body.textContent ?? "").replace(/\s+/g, " ").trim();
+    return readableText(doc.body);
   }
   function flattenBlocks(blocks) {
     return blocks.flatMap((block) => [
@@ -1094,25 +1115,40 @@
     const content = escapeHtml(text);
     return kind === "question-heading" ? { type: "update", clientId: heading.clientId, attributes: { content } } : { type: "insert", name: "core/paragraph", attributes: { content }, index: heading.index + 1, rootClientId: heading.rootClientId };
   }
+  function insertedAfter(inserted, content) {
+    if (!inserted || content === (inserted.after ?? inserted.before)) return inserted;
+    return inserted.after === null ? { ...inserted, after: content } : null;
+  }
 
   var { Button, Spinner } = wp.components;
   var boot = window.citlyzeEditor;
   var CONTENT_CHECKS = ["questionHeadings", "answerBlocks", "extractableFormats"];
-  async function fetchText(url) {
+  var TIMEOUT_MS = 2e4;
+  async function readWithin(url, init, read) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
     try {
-      const response = await fetch(url, { cache: "no-store", credentials: "omit" });
-      return response.ok ? await response.text() : null;
+      return await read(await fetch(url, { ...init, cache: "no-store", signal: controller.signal }));
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  async function fetchFile(url) {
+    try {
+      return await readWithin(url, { credentials: "omit" }, async (response) => ({
+        text: response.ok ? await response.text() : null,
+        status: response.status
+      }));
     } catch {
-      return null;
+      return { text: null, status: null };
     }
   }
   async function scorePage(target) {
-    const response = await fetch(target.url, {
-      cache: "no-store",
-      credentials: target.preview ? "same-origin" : "omit",
-      redirect: "follow"
-    });
-    const html = await response.text();
+    const { response, html } = await readWithin(
+      target.url,
+      { credentials: target.preview ? "same-origin" : "omit", redirect: "follow" },
+      async (answer) => ({ response: answer, html: await answer.text() })
+    );
     const doc = new DOMParser().parseFromString(html, "text/html");
     doc.getElementById("wpadminbar")?.remove();
     let facts = extractPageFacts(doc);
@@ -1121,34 +1157,30 @@
       facts = { ...facts, robotsMeta: facts.robotsMeta.replace(/noindex/g, "") };
       xRobotsTag = null;
     }
-    const [robotsTxt, llmsTxt] = await Promise.all([fetchText(boot.robotsUrl), fetchText(boot.llmsUrl)]);
-    const context = {
-      facts,
-      httpStatus: response.status,
-      xRobotsTag,
-      robotsTxt,
-      pathname: target.pathname
-    };
+    const [robots, llms] = await Promise.all([fetchFile(boot.robotsUrl), fetchFile(boot.llmsUrl)]);
+    const robotsTxt = robots.text;
+    const robotsUnreachable = robots.status !== null && robots.status >= 500;
     const result = runAeoChecks({
       facts,
       pathname: target.pathname,
       httpStatus: response.status,
       xRobotsTag,
       robotsTxt,
-      llmsTxt
+      robotsUnreachable,
+      llmsTxt: llms.text
     });
-    return { result, context, preview: target.preview, url: target.url };
+    return { result, context: { robotsTxt, robotsStatus: robots.status }, preview: target.preview, url: target.url };
   }
   function contentChecks(content) {
     const doc = new DOMParser().parseFromString(`<!doctype html><html><body>${content}</body></html>`, "text/html");
     const facts = extractPageFacts(doc);
-    const context = { facts, httpStatus: null, xRobotsTag: null, robotsTxt: null, pathname: "/" };
     const { checks } = runAeoChecks({ facts, pathname: "/", httpStatus: null, robotsTxt: null, llmsTxt: null });
-    return { checks: checks.filter((check) => CONTENT_CHECKS.includes(check.id)), context };
+    return { checks: checks.filter((check) => CONTENT_CHECKS.includes(check.id)), context: { robotsTxt: null } };
   }
-  function pathnameOf(url) {
+  function crawledPath(permalink, previewLink = "") {
     try {
-      return new URL(url, window.location.href).pathname || "/";
+      const url = new URL(permalink || previewLink, window.location.href);
+      return `${url.pathname || "/"}${permalink ? url.search : ""}`;
     } catch {
       return "/";
     }
@@ -1169,7 +1201,10 @@
     return /* @__PURE__ */ wp.element.createElement("div", null, /* @__PURE__ */ wp.element.createElement("div", { className: "citlyze-readiness-score" }, /* @__PURE__ */ wp.element.createElement("strong", null, score.result.score), /* @__PURE__ */ wp.element.createElement("span", null, __("out of 100", "citlyze-ai-crawler-tracker"))), /* @__PURE__ */ wp.element.createElement("p", { className: "citlyze-muted" }, score.preview ? __(
       "Scored from the draft preview. WordPress marks previews noindex; that is ignored here.",
       "citlyze-ai-crawler-tracker"
-    ) : __("Scored from the published page, as crawlers receive it.", "citlyze-ai-crawler-tracker")), /* @__PURE__ */ wp.element.createElement(CheckList, { checks: scored, context: score.context }), /* @__PURE__ */ wp.element.createElement(CheckList, { checks: info, context: score.context }), /* @__PURE__ */ wp.element.createElement(Button, { variant: "secondary", onClick: onRecheck, isBusy: busy, disabled: busy }, __("Check again", "citlyze-ai-crawler-tracker")));
+    ) : __("Scored from the published page, as crawlers receive it.", "citlyze-ai-crawler-tracker"), score.preview ? ` ${__("A noindex set for this post is not checked until it is published.", "citlyze-ai-crawler-tracker")}` : null), /* @__PURE__ */ wp.element.createElement(CheckList, { checks: scored, context: score.context }), /* @__PURE__ */ wp.element.createElement(CheckList, { checks: info, context: score.context }), /* @__PURE__ */ wp.element.createElement(RecheckButton, { onRecheck, busy }));
+  }
+  function RecheckButton({ onRecheck, busy }) {
+    return /* @__PURE__ */ wp.element.createElement(Button, { variant: "secondary", onClick: onRecheck, isBusy: busy, disabled: busy }, __("Check again", "citlyze-ai-crawler-tracker"));
   }
   function UpsellLine() {
     return /* @__PURE__ */ wp.element.createElement("p", { className: "citlyze-muted" }, __("Want to know whether ChatGPT and Perplexity actually cite this page?", "citlyze-ai-crawler-tracker"), " ", /* @__PURE__ */ wp.element.createElement("a", { href: boot.learnMoreUrl, target: "_blank", rel: "noopener noreferrer" }, __("See Citlyze", "citlyze-ai-crawler-tracker")));
@@ -1208,7 +1243,7 @@
       wasSaving.current = snapshot.saving && !snapshot.autosaving;
     }, [snapshot.saving, snapshot.autosaving]);
     const published = snapshot.status === "publish";
-    const target = published ? { url: snapshot.permalink, preview: false, pathname: pathnameOf(snapshot.permalink) } : snapshot.previewLink && snapshot.status !== "auto-draft" ? { url: snapshot.previewLink, preview: true, pathname: pathnameOf(snapshot.permalink || snapshot.previewLink) } : null;
+    const target = published ? { url: snapshot.permalink, preview: false, pathname: crawledPath(snapshot.permalink) } : snapshot.previewLink && snapshot.status !== "auto-draft" ? { url: snapshot.previewLink, preview: true, pathname: crawledPath(snapshot.permalink, snapshot.previewLink) } : null;
     useEffect(() => {
       if (!target || !target.url) return;
       let cancelled = false;
@@ -1252,7 +1287,11 @@
     }
     return true;
   }
-  function SuggestionRow({ candidate, postId }) {
+  function SuggestionRow({
+    candidate,
+    postId,
+    onInserted
+  }) {
     const [state, setState] = useState({ status: "idle" });
     const ask = async () => {
       setState({ status: "loading" });
@@ -1274,45 +1313,88 @@
       {
         variant: "primary",
         size: "small",
-        onClick: () => setState(
-          insertSuggestion(candidate, state.text) ? { status: "inserted" } : { status: "error", message: __("That heading is no longer in the post.", "citlyze-ai-crawler-tracker") }
-        )
+        onClick: () => {
+          if (insertSuggestion(candidate, state.text)) onInserted(candidate);
+          else {
+            setState({
+              status: "error",
+              message: __("That heading is no longer in the post.", "citlyze-ai-crawler-tracker")
+            });
+          }
+        }
       },
       __("Insert", "citlyze-ai-crawler-tracker")
-    ), /* @__PURE__ */ wp.element.createElement(Button, { variant: "tertiary", size: "small", onClick: () => void ask() }, __("Try again", "citlyze-ai-crawler-tracker")), /* @__PURE__ */ wp.element.createElement(Button, { variant: "tertiary", size: "small", onClick: () => setState({ status: "idle" }) }, __("Dismiss", "citlyze-ai-crawler-tracker")))) : null, state.status === "inserted" ? /* @__PURE__ */ wp.element.createElement("span", { className: "citlyze-muted" }, __("Inserted. Undo takes it back out.", "citlyze-ai-crawler-tracker")) : null, state.status === "error" ? /* @__PURE__ */ wp.element.createElement("span", { className: "citlyze-suggest-error" }, /* @__PURE__ */ wp.element.createElement("span", { className: "citlyze-muted" }, state.message), /* @__PURE__ */ wp.element.createElement(Button, { variant: "link", onClick: () => void ask() }, __("Try again", "citlyze-ai-crawler-tracker"))) : null);
+    ), /* @__PURE__ */ wp.element.createElement(Button, { variant: "tertiary", size: "small", onClick: () => void ask() }, __("Try again", "citlyze-ai-crawler-tracker")), /* @__PURE__ */ wp.element.createElement(Button, { variant: "tertiary", size: "small", onClick: () => setState({ status: "idle" }) }, __("Dismiss", "citlyze-ai-crawler-tracker")))) : null, state.status === "error" ? /* @__PURE__ */ wp.element.createElement("span", { className: "citlyze-suggest-error" }, /* @__PURE__ */ wp.element.createElement("span", { className: "citlyze-muted" }, state.message), /* @__PURE__ */ wp.element.createElement(Button, { variant: "link", onClick: () => void ask() }, __("Try again", "citlyze-ai-crawler-tracker"))) : null);
   }
-  function Suggestions({ kind }) {
+  function Suggestions({
+    kind,
+    insertedId,
+    onInserted
+  }) {
     const blocks = wp.data.useSelect((select) => select("core/block-editor").getBlocks(), []);
     const postId = wp.data.useSelect((select) => Number(select("core/editor").getCurrentPostId()), []);
     const settled = useDebounced(blocks, 800);
-    const candidates = useMemo(() => suggestionCandidates(flattenBlocks(settled), kind), [settled, kind]);
+    const open = useMemo(() => suggestionCandidates(flattenBlocks(settled), kind), [settled, kind]);
+    const candidates = open.filter((candidate) => candidate.block.clientId !== insertedId);
     if (candidates.length === 0 || !postId) return null;
-    return /* @__PURE__ */ wp.element.createElement("div", { className: "citlyze-suggestions" }, /* @__PURE__ */ wp.element.createElement("ul", null, candidates.slice(0, MAX_ROWS).map((candidate) => /* @__PURE__ */ wp.element.createElement(SuggestionRow, { key: `${kind}:${candidate.block.clientId}`, candidate, postId }))), candidates.length > MAX_ROWS ? /* @__PURE__ */ wp.element.createElement("span", { className: "citlyze-muted" }, sprintf(
+    return /* @__PURE__ */ wp.element.createElement("div", { className: "citlyze-suggestions" }, /* @__PURE__ */ wp.element.createElement("ul", null, candidates.slice(0, MAX_ROWS).map((candidate) => /* @__PURE__ */ wp.element.createElement(
+      SuggestionRow,
+      {
+        key: `${kind}:${candidate.block.clientId}`,
+        candidate,
+        postId,
+        onInserted
+      }
+    ))), candidates.length > MAX_ROWS ? /* @__PURE__ */ wp.element.createElement("span", { className: "citlyze-muted" }, sprintf(
       _n("%d more heading after these.", "%d more headings after these.", candidates.length - MAX_ROWS, "citlyze-ai-crawler-tracker"),
       candidates.length - MAX_ROWS
     )) : null);
   }
-  function suggestionsFor(check) {
-    const kind = SUGGESTION_FOR_CHECK[check.id];
-    if (!boot.aiSuggest || !kind || check.status === "pass") return null;
-    return /* @__PURE__ */ wp.element.createElement(Suggestions, { kind });
-  }
   function ContentSection({ content }) {
     const debounced = useDebounced(content, 800);
     const [live, setLive] = useState(null);
+    const [inserted, setInserted] = useState(null);
     useEffect(() => {
       setLive(contentChecks(debounced));
     }, [debounced]);
+    useEffect(() => {
+      setInserted((current) => insertedAfter(current, content));
+    }, [content, inserted]);
     if (!live) return null;
+    const suggestionsFor = (check) => {
+      const kind = SUGGESTION_FOR_CHECK[check.id];
+      if (!boot.aiSuggest || !kind) return null;
+      const done = inserted?.kind === kind ? inserted : null;
+      return /* @__PURE__ */ wp.element.createElement(wp.element.Fragment, null, done ? /* @__PURE__ */ wp.element.createElement("span", { className: "citlyze-muted" }, __("Inserted. Undo takes it back out.", "citlyze-ai-crawler-tracker")) : null, check.status === "pass" ? null : /* @__PURE__ */ wp.element.createElement(
+        Suggestions,
+        {
+          kind,
+          insertedId: done ? done.clientId : null,
+          onInserted: ({ block }) => setInserted({ kind, clientId: block.clientId, before: content, after: null })
+        }
+      ));
+    };
     return /* @__PURE__ */ wp.element.createElement("div", null, /* @__PURE__ */ wp.element.createElement("p", { className: "citlyze-check-label" }, __("As you write", "citlyze-ai-crawler-tracker")), /* @__PURE__ */ wp.element.createElement(CheckList, { checks: live.checks, context: live.context, extra: suggestionsFor }), boot.aiSuggest && live.checks.some((check) => SUGGESTION_FOR_CHECK[check.id] && check.status !== "pass") ? /* @__PURE__ */ wp.element.createElement("p", { className: "citlyze-muted" }, __(
       "Suggestions are written by the AI provider set up in WordPress, from a heading and the text under it. Nothing changes until you click Insert.",
       "citlyze-ai-crawler-tracker"
     )) : null);
   }
+  function PageScoreState({ score, busy, error, recheck, hasTarget }) {
+    if (!hasTarget) {
+      return /* @__PURE__ */ wp.element.createElement("p", { className: "citlyze-muted" }, __("Save a draft to score the full page.", "citlyze-ai-crawler-tracker"));
+    }
+    if (busy && !score) {
+      return /* @__PURE__ */ wp.element.createElement("p", { className: "citlyze-loading" }, /* @__PURE__ */ wp.element.createElement(Spinner, null), " ", __("Scoring the page…", "citlyze-ai-crawler-tracker"));
+    }
+    if (error) {
+      return /* @__PURE__ */ wp.element.createElement("div", null, /* @__PURE__ */ wp.element.createElement("p", { className: "citlyze-muted" }, error), /* @__PURE__ */ wp.element.createElement(RecheckButton, { onRecheck: recheck, busy }));
+    }
+    return score ? /* @__PURE__ */ wp.element.createElement(ScoreView, { score, onRecheck: recheck, busy }) : null;
+  }
   function ReadinessPanelBody() {
     const snapshot = useEditorSnapshot();
-    const { score, busy, error, recheck, hasTarget } = usePageScore(snapshot);
-    return /* @__PURE__ */ wp.element.createElement("div", { className: "citlyze-readiness" }, /* @__PURE__ */ wp.element.createElement(ContentSection, { content: snapshot.content }), /* @__PURE__ */ wp.element.createElement("p", { className: "citlyze-check-label" }, __("Page score", "citlyze-ai-crawler-tracker")), !hasTarget ? /* @__PURE__ */ wp.element.createElement("p", { className: "citlyze-muted" }, __("Save a draft to score the full page.", "citlyze-ai-crawler-tracker")) : busy && !score ? /* @__PURE__ */ wp.element.createElement("p", { className: "citlyze-loading" }, /* @__PURE__ */ wp.element.createElement(Spinner, null), " ", __("Scoring the page…", "citlyze-ai-crawler-tracker")) : error ? /* @__PURE__ */ wp.element.createElement("p", { className: "citlyze-muted" }, error) : score ? /* @__PURE__ */ wp.element.createElement(ScoreView, { score, onRecheck: recheck, busy }) : null, /* @__PURE__ */ wp.element.createElement(UpsellLine, null));
+    const pageScore = usePageScore(snapshot);
+    return /* @__PURE__ */ wp.element.createElement("div", { className: "citlyze-readiness" }, /* @__PURE__ */ wp.element.createElement(ContentSection, { content: snapshot.content }), /* @__PURE__ */ wp.element.createElement("p", { className: "citlyze-check-label" }, __("Page score", "citlyze-ai-crawler-tracker")), /* @__PURE__ */ wp.element.createElement(PageScoreState, { ...pageScore }), /* @__PURE__ */ wp.element.createElement(UpsellLine, null));
   }
   function PrePublishSummary() {
     const snapshot = useEditorSnapshot();
@@ -1342,7 +1424,7 @@
     const check = () => {
       setBusy(true);
       setError("");
-      scorePage({ url, preview, pathname: pathnameOf(url) }).then(setScore).catch(() => setError(__("The page could not be loaded for scoring.", "citlyze-ai-crawler-tracker"))).finally(() => setBusy(false));
+      scorePage({ url, preview, pathname: preview ? crawledPath("", url) : crawledPath(url) }).then(setScore).catch(() => setError(__("The page could not be loaded for scoring.", "citlyze-ai-crawler-tracker"))).finally(() => setBusy(false));
     };
     return /* @__PURE__ */ wp.element.createElement("div", { className: "citlyze-readiness" }, score ? /* @__PURE__ */ wp.element.createElement(ScoreView, { score, onRecheck: check, busy }) : /* @__PURE__ */ wp.element.createElement("div", null, /* @__PURE__ */ wp.element.createElement("p", { className: "citlyze-muted" }, __(
       "Score this page for AI answers: crawler access, structure and markup, as crawlers receive the page.",

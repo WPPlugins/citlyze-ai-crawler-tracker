@@ -50,14 +50,13 @@
     }
     checks.push({ id: "summary", status: summaryStatus, detail: summaryDetail, message: summaryMessage });
     const sectionLines = contentLines.filter((line) => /^##\s+\S/.test(line.text.trim()));
+    const firstSections = sectionLines.slice(0, 4).map((line) => line.text.trim().replace(/^##\s+/, ""));
+    const sectionNames = `${firstSections.join(", ")}${sectionLines.length > 4 ? ", ..." : ""}`;
     checks.push({
       id: "sections",
       status: sectionLines.length > 0 ? "pass" : "warn",
-      detail: sectionLines.length > 0 ? `${sectionLines.length} section${sectionLines.length === 1 ? "" : "s"}: ${sectionLines.slice(0, 4).map((line) => line.text.trim().replace(/^##\s+/, "")).join(", ")}${sectionLines.length > 4 ? ", ..." : ""}.` : "No `## Section` headings. Legal, but without sections the file carries no link list for readers to follow.",
-      message: sectionLines.length > 0 ? say("sections.found", {
-        count: sectionLines.length,
-        names: `${sectionLines.slice(0, 4).map((line) => line.text.trim().replace(/^##\s+/, "")).join(", ")}${sectionLines.length > 4 ? ", ..." : ""}`
-      }) : say("sections.none")
+      detail: sectionLines.length > 0 ? `${sectionLines.length} section${sectionLines.length === 1 ? "" : "s"}: ${sectionNames}.` : "No `## Section` headings. Legal, but without sections the file carries no link list for readers to follow.",
+      message: sectionLines.length > 0 ? say("sections.found", { count: sectionLines.length, names: sectionNames }) : say("sections.none")
     });
     let inSection = false;
     const malformed = [];
@@ -82,14 +81,12 @@
       linkUrls.push({ url: match[2], line: line.index });
       if (!inSection) outsideSection.push(line);
     }
+    const malformedLines = malformed.slice(0, 5).map((line) => line.index).join(", ");
     checks.push({
       id: "linkFormat",
       status: malformed.length > 0 || outsideSection.length > 0 ? "warn" : "pass",
-      detail: malformed.length > 0 ? `${malformed.length} bullet${malformed.length === 1 ? "" : "s"} in a section not in \`- [name](url): notes\` form (line${malformed.length === 1 ? "" : "s"} ${malformed.slice(0, 5).map((line) => line.index).join(", ")}). Readers skip them; use that form for anything you want followed.` : outsideSection.length > 0 ? `${outsideSection.length} link bullet${outsideSection.length === 1 ? "" : "s"} outside any \`##\` section (first at line ${outsideSection[0].index}). Links belong under a section heading.` : `${linkUrls.length} link bullet${linkUrls.length === 1 ? "" : "s"}, all well-formed.`,
-      message: malformed.length > 0 ? say("linkFormat.malformed", {
-        count: malformed.length,
-        lines: malformed.slice(0, 5).map((line) => line.index).join(", ")
-      }) : outsideSection.length > 0 ? say("linkFormat.outside", { count: outsideSection.length, line: outsideSection[0].index }) : say("linkFormat.ok", { count: linkUrls.length })
+      detail: malformed.length > 0 ? `${malformed.length} bullet${malformed.length === 1 ? "" : "s"} in a section not in \`- [name](url): notes\` form (line${malformed.length === 1 ? "" : "s"} ${malformedLines}). Readers skip them; use that form for anything you want followed.` : outsideSection.length > 0 ? `${outsideSection.length} link bullet${outsideSection.length === 1 ? "" : "s"} outside any \`##\` section (first at line ${outsideSection[0].index}). Links belong under a section heading.` : `${linkUrls.length} link bullet${linkUrls.length === 1 ? "" : "s"}, all well-formed.`,
+      message: malformed.length > 0 ? say("linkFormat.malformed", { count: malformed.length, lines: malformedLines }) : outsideSection.length > 0 ? say("linkFormat.outside", { count: outsideSection.length, line: outsideSection[0].index }) : say("linkFormat.ok", { count: linkUrls.length })
     });
     const nonAbsolute = linkUrls.filter((link) => !/^https?:\/\//i.test(link.url));
     checks.push({
@@ -175,11 +172,167 @@
 
   var { __, _n, sprintf } = wp.i18n;
 
-  var { Button, Notice, Spinner, TextareaControl, ToggleControl, RangeControl } = wp.components;
-  var boot = window.citlyzeLlmsTxt;
+  var grouped = (value) => Number(value).toLocaleString();
+  var FINDINGS = {
+    "h1Title.first": ({ line, title }) => sprintf(__('H1 title on line %1$d: "%2$s".', "citlyze-ai-crawler-tracker"), line, title),
+    "h1Title.notFirst": ({ line }) => sprintf(
+      __(
+        "An H1 exists on line %d but is not the first content line. The title should open the file.",
+        "citlyze-ai-crawler-tracker"
+      ),
+      line
+    ),
+    "h1Title.missing": () => __("No H1 title found. A `# Title` line is the one element the format requires.", "citlyze-ai-crawler-tracker"),
+    "summary.missing": () => __(
+      "No blockquote summary after the title. A one-or-two sentence `> summary` is recommended.",
+      "citlyze-ai-crawler-tracker"
+    ),
+    "summary.found": ({ lines }) => sprintf(
+      _n(
+        "Blockquote summary found (%d line).",
+        "Blockquote summary found (%d lines).",
+        Number(lines),
+        "citlyze-ai-crawler-tracker"
+      ),
+      lines
+    ),
+    "summary.long": ({ lines }) => sprintf(
+      // translators: %d: number of lines the summary takes (three or more).
+      _n(
+        "The blockquote summary spans %d line. Keep it to one or two sentences; details belong in the sections below.",
+        "The blockquote summary spans %d lines. Keep it to one or two sentences; details belong in the sections below.",
+        Number(lines),
+        "citlyze-ai-crawler-tracker"
+      ),
+      lines
+    ),
+    "sections.found": ({ count, names }) => sprintf(
+      // translators: 1: number of sections, 2: the names of the first few.
+      _n("%1$d section: %2$s.", "%1$d sections: %2$s.", Number(count), "citlyze-ai-crawler-tracker"),
+      count,
+      names
+    ),
+    "sections.none": () => __(
+      "No `## Section` headings. Legal, but without sections the file carries no link list for readers to follow.",
+      "citlyze-ai-crawler-tracker"
+    ),
+    "linkFormat.malformed": ({ count, lines }) => sprintf(
+      // translators: 1: number of bullets, 2: the line numbers of the first few.
+      _n(
+        "%1$d bullet in a section not in `- [name](url): notes` form (line %2$s). Readers skip them; use that form for anything you want followed.",
+        "%1$d bullets in a section not in `- [name](url): notes` form (lines %2$s). Readers skip them; use that form for anything you want followed.",
+        Number(count),
+        "citlyze-ai-crawler-tracker"
+      ),
+      count,
+      lines
+    ),
+    "linkFormat.outside": ({ count, line }) => sprintf(
+      _n(
+        "%1$d link bullet outside any `##` section (first at line %2$d). Links belong under a section heading.",
+        "%1$d link bullets outside any `##` section (first at line %2$d). Links belong under a section heading.",
+        Number(count),
+        "citlyze-ai-crawler-tracker"
+      ),
+      count,
+      line
+    ),
+    "linkFormat.ok": ({ count }) => sprintf(
+      _n(
+        "%d link bullet, all well-formed.",
+        "%d link bullets, all well-formed.",
+        Number(count),
+        "citlyze-ai-crawler-tracker"
+      ),
+      count
+    ),
+    "linkUrls.relative": ({ count, url, line }) => sprintf(
+      // translators: 1: number of links, 2: the first one's address, 3: its line number.
+      _n(
+        '%1$d link not absolute http(s) (first: "%2$s" on line %3$d). Readers fetch these files without a base URL, so relative links break.',
+        '%1$d links not absolute http(s) (first: "%2$s" on line %3$d). Readers fetch these files without a base URL, so relative links break.',
+        Number(count),
+        "citlyze-ai-crawler-tracker"
+      ),
+      count,
+      url,
+      line
+    ),
+    "linkUrls.ok": () => __("All link URLs are absolute http(s).", "citlyze-ai-crawler-tracker"),
+    "linkUrls.none": () => __("No links to check.", "citlyze-ai-crawler-tracker"),
+    "headingDepth.deep": ({ count, line }) => sprintf(
+      _n(
+        "%1$d heading deeper than H2 (first at line %2$d). The format defines only the H1 title and H2 sections.",
+        "%1$d headings deeper than H2 (first at line %2$d). The format defines only the H1 title and H2 sections.",
+        Number(count),
+        "citlyze-ai-crawler-tracker"
+      ),
+      count,
+      line
+    ),
+    "headingDepth.ok": () => __("No headings deeper than H2.", "citlyze-ai-crawler-tracker"),
+    "duplicates.found": ({ count, url }) => sprintf(
+      _n(
+        "%1$d URL listed more than once (first: %2$s).",
+        "%1$d URLs listed more than once (first: %2$s).",
+        Number(count),
+        "citlyze-ai-crawler-tracker"
+      ),
+      count,
+      url
+    ),
+    "duplicates.none": () => __("No duplicate link URLs.", "citlyze-ai-crawler-tracker"),
+    "size.truncated": ({ kb }) => sprintf(
+      __(
+        "File exceeds the fetch cap; only the first %d KB were checked. Files this size defeat the format's purpose as a compact index.",
+        "citlyze-ai-crawler-tracker"
+      ),
+      kb
+    ),
+    "size.over": ({ chars, cap }) => sprintf(
+      // translators: 1: the file's length in characters, 2: the recommended most.
+      __(
+        "%1$s characters, above the %2$s-character guideline. Consumers read these files whole; keep it a compact index, not a sitemap.",
+        "citlyze-ai-crawler-tracker"
+      ),
+      grouped(chars),
+      grouped(cap)
+    ),
+    "size.ok": ({ chars, lines, links }) => sprintf(
+      // translators: 1: characters, 2: lines, 3: links in the file.
+      __("%1$s characters, %2$d lines, %3$d links.", "citlyze-ai-crawler-tracker"),
+      grouped(chars),
+      lines,
+      links
+    ),
+    "optionalSection.present": () => __(
+      "An `## Optional` section is present; readers may skip those links when context is tight.",
+      "citlyze-ai-crawler-tracker"
+    ),
+    "optionalSection.absent": () => __("No `## Optional` section. Not required; use one to mark links safe to skip.", "citlyze-ai-crawler-tracker"),
+    "markdownHygiene.empty": ({ count, line }) => sprintf(
+      _n(
+        "%1$d link with empty text or URL (first at line %2$d).",
+        "%1$d links with empty text or URL (first at line %2$d).",
+        Number(count),
+        "citlyze-ai-crawler-tracker"
+      ),
+      count,
+      line
+    ),
+    "markdownHygiene.ok": () => __("No empty link texts or URLs.", "citlyze-ai-crawler-tracker")
+  };
+  function findingText(check) {
+    const say2 = FINDINGS[check.message.key];
+    return say2 ? say2(check.message.values ?? {}) : check.detail;
+  }
+
+  var TIMEOUT_MS = 2e4;
   async function loadServed(url) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
     try {
-      const response = await fetch(url, { cache: "no-store", credentials: "omit" });
+      const response = await fetch(url, { cache: "no-store", credentials: "omit", signal: controller.signal });
       const ours = response.headers.get("x-citlyze-llms-txt") === "1";
       if (!response.ok) return { status: response.status, text: null, ours };
       const text = await response.text();
@@ -187,8 +340,25 @@
       return { status: response.status, text: looksLikeHtml ? null : text, ours };
     } catch {
       return { status: null, text: null, ours: false };
+    } finally {
+      clearTimeout(timer);
     }
   }
+  function servedByAnother(served) {
+    return served.text !== null && !served.ours;
+  }
+  function competingNotice(served) {
+    return servedByAnother(served) ? __(
+      "Something else on your site already serves an llms.txt, so this plugin will not serve a second one.",
+      "citlyze-ai-crawler-tracker"
+    ) : __(
+      "Another plugin also generates an llms.txt, and this plugin is answering first. Turn this off to let the other one serve it.",
+      "citlyze-ai-crawler-tracker"
+    );
+  }
+
+  var { Button, Notice, Spinner, TextareaControl, ToggleControl, RangeControl } = wp.components;
+  var boot = window.citlyzeLlmsTxt;
   function checkLabel(id) {
     switch (id) {
       case "h1Title":
@@ -228,7 +398,7 @@
       result.stats.links,
       result.stats.sections,
       result.stats.chars
-    )), /* @__PURE__ */ wp.element.createElement("ul", { className: "citlyze-checks" }, result.checks.map((check) => /* @__PURE__ */ wp.element.createElement("li", { key: check.id }, /* @__PURE__ */ wp.element.createElement("span", { className: `citlyze-check-dot is-${check.status}`, "aria-hidden": "true" }), /* @__PURE__ */ wp.element.createElement("span", null, /* @__PURE__ */ wp.element.createElement("span", { className: "citlyze-check-label" }, checkLabel(check.id)), /* @__PURE__ */ wp.element.createElement("span", { className: "citlyze-muted" }, check.detail))))));
+    )), /* @__PURE__ */ wp.element.createElement("ul", { className: "citlyze-checks" }, result.checks.map((check) => /* @__PURE__ */ wp.element.createElement("li", { key: check.id }, /* @__PURE__ */ wp.element.createElement("span", { className: `citlyze-check-dot is-${check.status}`, "aria-hidden": "true" }), /* @__PURE__ */ wp.element.createElement("span", null, /* @__PURE__ */ wp.element.createElement("span", { className: "citlyze-check-label" }, checkLabel(check.id)), /* @__PURE__ */ wp.element.createElement("span", { className: "citlyze-muted" }, findingText(check)))))));
   }
   function Generator({
     state,
@@ -252,7 +422,7 @@
         setSaving(false);
       }
     };
-    const otherSource = served.text !== null && !served.ours || state.served_elsewhere === true;
+    const otherSource = servedByAnother(served) || state.served_elsewhere === true;
     if (state.provided_elsewhere || otherSource && !state.settings.enabled) {
       const names = state.generators.filter((generator) => generator.enabled).map((generator) => generator.name);
       return /* @__PURE__ */ wp.element.createElement("section", { className: "citlyze-card" }, /* @__PURE__ */ wp.element.createElement("h2", null, __("Generate an llms.txt", "citlyze-ai-crawler-tracker")), /* @__PURE__ */ wp.element.createElement("p", null, state.physical_file ? __(
@@ -269,10 +439,7 @@
     return /* @__PURE__ */ wp.element.createElement("section", { className: "citlyze-card" }, /* @__PURE__ */ wp.element.createElement("h2", null, __("Generate an llms.txt", "citlyze-ai-crawler-tracker")), /* @__PURE__ */ wp.element.createElement("p", { className: "description" }, __(
       "Serves a short llms.txt listing your pages and recent posts, updated as you publish. Posts your SEO plugin marks noindex, and password-protected posts, are left out.",
       "citlyze-ai-crawler-tracker"
-    )), otherSource && state.settings.enabled ? /* @__PURE__ */ wp.element.createElement(Notice, { status: "warning", isDismissible: false }, __(
-      "Another plugin also generates an llms.txt, and this plugin is answering first. Turn this off to let the other one serve it.",
-      "citlyze-ai-crawler-tracker"
-    )) : null, !state.permalinks ? /* @__PURE__ */ wp.element.createElement(Notice, { status: "warning", isDismissible: false }, __(
+    )), otherSource && state.settings.enabled ? /* @__PURE__ */ wp.element.createElement(Notice, { status: "warning", isDismissible: false }, competingNotice(served)) : null, !state.permalinks ? /* @__PURE__ */ wp.element.createElement(Notice, { status: "warning", isDismissible: false }, __(
       "Your site uses plain permalinks, so your web server may never pass /llms.txt to WordPress. Choose any other permalink structure under Settings > Permalinks.",
       "citlyze-ai-crawler-tracker"
     )) : null, /* @__PURE__ */ wp.element.createElement(
@@ -339,7 +506,7 @@
     return /* @__PURE__ */ wp.element.createElement("div", { className: "citlyze-access" }, /* @__PURE__ */ wp.element.createElement("p", { className: "citlyze-intro" }, __(
       "llms.txt is a proposed file that lists a site's most useful pages for AI tools. No major AI engine has documented reading it, so treat it as optional: it costs nothing to have. Robots.txt matters more, because it decides whether AI crawlers can read your site at all.",
       "citlyze-ai-crawler-tracker"
-    ), " ", /* @__PURE__ */ wp.element.createElement("a", { href: boot.accessUrl }, __("Check AI crawler access", "citlyze-ai-crawler-tracker")), " · ", /* @__PURE__ */ wp.element.createElement("a", { href: boot.evidenceUrl, target: "_blank", rel: "noopener noreferrer" }, __("What the evidence says", "citlyze-ai-crawler-tracker"))), /* @__PURE__ */ wp.element.createElement("section", { className: "citlyze-card" }, /* @__PURE__ */ wp.element.createElement("h2", null, __("Your llms.txt", "citlyze-ai-crawler-tracker")), result ? /* @__PURE__ */ wp.element.createElement("div", null, /* @__PURE__ */ wp.element.createElement("p", null, /* @__PURE__ */ wp.element.createElement("a", { href: state.url, target: "_blank", rel: "noopener noreferrer" }, state.url), " ", /* @__PURE__ */ wp.element.createElement("span", { className: "citlyze-muted" }, served.ours ? __("Served by this plugin.", "citlyze-ai-crawler-tracker") : __("Served by another plugin or a file on your server.", "citlyze-ai-crawler-tracker"))), /* @__PURE__ */ wp.element.createElement(Validation, { result })) : /* @__PURE__ */ wp.element.createElement("p", null, served.status !== null && served.status >= 400 ? sprintf(
+    ), " ", /* @__PURE__ */ wp.element.createElement("a", { href: boot.accessUrl }, __("Check AI crawler access", "citlyze-ai-crawler-tracker")), " · ", /* @__PURE__ */ wp.element.createElement("a", { href: boot.evidenceUrl, target: "_blank", rel: "noopener noreferrer" }, __("What the evidence says", "citlyze-ai-crawler-tracker"))), /* @__PURE__ */ wp.element.createElement("section", { className: "citlyze-card" }, /* @__PURE__ */ wp.element.createElement("h2", null, __("Your llms.txt", "citlyze-ai-crawler-tracker")), result ? /* @__PURE__ */ wp.element.createElement("div", null, /* @__PURE__ */ wp.element.createElement("p", null, /* @__PURE__ */ wp.element.createElement("a", { href: state.url, target: "_blank", rel: "noopener noreferrer" }, state.url), " ", /* @__PURE__ */ wp.element.createElement("span", { className: "citlyze-muted" }, served.ours ? __("Served by this plugin.", "citlyze-ai-crawler-tracker") : __("Served by another plugin or a file on your server.", "citlyze-ai-crawler-tracker"))), /* @__PURE__ */ wp.element.createElement(Validation, { result })) : /* @__PURE__ */ wp.element.createElement("p", null, served.status === null ? __("The llms.txt check could not run.", "citlyze-ai-crawler-tracker") : served.status >= 400 ? sprintf(
       __("Your site has no llms.txt (%1$s answered with HTTP %2$d).", "citlyze-ai-crawler-tracker"),
       state.url,
       served.status

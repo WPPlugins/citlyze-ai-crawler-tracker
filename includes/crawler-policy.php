@@ -466,15 +466,64 @@ function citlyze_ai_core_robots_default() {
         . 'Allow: ' . wp_parse_url(admin_url('admin-ajax.php'), PHP_URL_PATH) . "\n";
 }
 
+/** The Content-Type header this response declares so far, as its whole line, or null. */
+function citlyze_ai_declared_content_type() {
+    foreach (headers_list() as $line) {
+        if (stripos($line, 'Content-Type:') === 0) {
+            return $line;
+        }
+    }
+    return null;
+}
+
+/**
+ * Runs $callback, a robots_txt filter or the whole chain, so that it cannot
+ * reach past this plugin's own request. A filter can call do_robots() itself
+ * (All in One SEO does, to read WordPress's defaults), and do_robots() does
+ * two things besides building the text:
+ *
+ * - it runs the plugins that print on do_robotstxt, and one that prints and
+ *   then exits would end this request. So nothing is attached to that hook
+ *   while $callback runs; those plugins stay named by
+ *   citlyze_ai_robots_printers() and are never run from here.
+ * - it declares the response plain text, which would relabel a REST answer.
+ *   So the Content-Type declared before is put back.
+ */
+function citlyze_ai_without_robots_printers($callback) {
+    global $wp_filter;
+    $held = isset($wp_filter['do_robotstxt']) ? $wp_filter['do_robotstxt'] : null;
+    $declared = citlyze_ai_declared_content_type();
+    unset($wp_filter['do_robotstxt']);
+    try {
+        return call_user_func($callback);
+    } finally {
+        if ($held !== null) {
+            $wp_filter['do_robotstxt'] = $held; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited
+        }
+        if (!headers_sent() && citlyze_ai_declared_content_type() !== $declared) {
+            if ($declared === null) {
+                header_remove('Content-Type');
+            } else {
+                header($declared);
+            }
+        }
+    }
+}
+
 function citlyze_ai_virtual_robots($policy = null) {
     if ($policy !== null) {
         citlyze_ai_policy_override($policy, true);
     }
     $public = (bool) get_option('blog_public');
-    // Core's own filter, applied exactly as do_robots() applies it.
-    $output = apply_filters('robots_txt', citlyze_ai_core_robots_default(), $public); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound
-    if ($policy !== null) {
-        citlyze_ai_policy_override(null, true);
+    try {
+        // Core's own filter, applied exactly as do_robots() applies it.
+        $output = citlyze_ai_without_robots_printers(function () use ($public) {
+            return apply_filters('robots_txt', citlyze_ai_core_robots_default(), $public); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound
+        });
+    } finally {
+        if ($policy !== null) {
+            citlyze_ai_policy_override(null, true);
+        }
     }
     return $output;
 }
@@ -515,7 +564,7 @@ function citlyze_ai_physical_robots() {
     $content = (string) file_get_contents($file, false, null, 0, $limit + 1); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
     return array(
         'exists' => true,
-        'content' => substr($content, 0, $limit),
+        'content' => citlyze_crawler_cut_utf8($content, $limit),
         'truncated' => strlen($content) > $limit,
     );
 }

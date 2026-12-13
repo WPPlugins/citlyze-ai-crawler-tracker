@@ -2,9 +2,9 @@
 Contributors: citlyze
 Tags: ai crawlers, robots.txt, llms.txt, aeo, gptbot
 Requires at least: 6.4
-Tested up to: 7.1
+Tested up to: 7.2
 Requires PHP: 7.2
-Stable tag: 3.3.1
+Stable tag: 3.3.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -189,6 +189,25 @@ If a database backup leaks, rotate the site key in Citlyze under AI Crawlers > I
 
 == Changelog ==
 
+= 3.3.2 =
+* Tested with WordPress 7.2.
+* Fixed: "Copy rules" works where the browser blocks the clipboard, such as a wp-admin served over plain HTTP. If the copy still fails, the screen selects the rules and asks you to copy them by hand.
+* Fixed: the access check no longer credits a plugin with Cloudflare's managed rules, or with rules your server adds after WordPress's own.
+* Fixed: on a site where All in One SEO runs beside a plugin that prints its own robots.txt and ends the request, the access check and the daily check no longer stop.
+* Fixed: the editor check reads a robots.txt that answers with a server error as a block, as the AI crawler access screen does.
+* Fixed: on plain permalinks (/?p=123), the editor check matches robots.txt rules against the post's full address.
+* Fixed: the editor check counts a heading that opens with a contraction, such as "What's", as a question.
+* Fixed: the page score stops waiting after 20 seconds, and an error comes with a "Check again" button.
+* Fixed: the "Inserted" note stays after an AI suggestion settles its check, until your next edit.
+* The page score of an unpublished post says that a noindex set for the post is checked once you publish it.
+* llms.txt: with WordPress in a subfolder, the screen names the address it checks and the one at your domain root, where most tools look.
+* llms.txt: the screen says when its check could not run, and when something else on your site already serves an llms.txt.
+* llms.txt: the findings of the check can now be translated.
+* Connect Citlyze: "Send test event" tells an error from the tracker apart from a site that cannot reach it.
+* Connect Citlyze: when the signing secret can no longer be read, for example after your site's security keys changed, "Send test event" and "Check for drafts now" ask you to paste it again.
+* Connect Citlyze: long addresses, referrers and user agents are shortened between characters, so a visit with non-Latin text arrives intact.
+* Connect Citlyze: a database error while a delivery is prepared can no longer send the same visits twice, and recording a visit reads less from the database.
+
 = 3.3.1 =
 * Security: with Citlyze connected, the visits waiting to be sent are now limited by size as well as by number, so requests padded with long headers can no longer fill your database. When the size limit is reached, the largest waiting entries are dropped first, and a visit of ordinary size is never refused or dropped because of it.
 * Security: Web Bot Auth signature headers are forwarded whole or not at all. A request whose signature headers are longer than a signed agent sends is reported without them.
@@ -266,6 +285,9 @@ If a database backup leaks, rotate the site key in Citlyze under AI Crawlers > I
 * Expanded crawler coverage while separating unconfirmed claims from verified totals.
 
 == Upgrade Notice ==
+
+= 3.3.2 =
+Tested with WordPress 7.2. Fixes for the editor check, the llms.txt screen, the access check and visit delivery.
 
 = 3.3.1 =
 Limits how much the delivery queue can hold when requests carry oversized headers, and replaces the values of credential-named parameters in crawler query strings before they are queued. Recommended if Citlyze is connected.

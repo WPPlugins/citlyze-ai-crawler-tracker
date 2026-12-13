@@ -29,25 +29,22 @@ function citlyze_admin_menu_icon() {
 }
 
 function citlyze_admin_menu() {
-    $landing = function_exists('citlyze_ai_access_page') ? 'citlyze_ai_access_page' : 'citlyze_crawler_settings_page';
     add_menu_page(
         __('Citlyze', 'citlyze-ai-crawler-tracker'),
         __('Citlyze', 'citlyze-ai-crawler-tracker'),
         'manage_options',
         'citlyze',
-        $landing,
+        'citlyze_ai_access_page',
         citlyze_admin_menu_icon()
     );
-    if (function_exists('citlyze_ai_access_page')) {
-        add_submenu_page(
-            'citlyze',
-            __('AI crawler access', 'citlyze-ai-crawler-tracker'),
-            __('AI crawler access', 'citlyze-ai-crawler-tracker'),
-            'manage_options',
-            'citlyze',
-            'citlyze_ai_access_page'
-        );
-    }
+    add_submenu_page(
+        'citlyze',
+        __('AI crawler access', 'citlyze-ai-crawler-tracker'),
+        __('AI crawler access', 'citlyze-ai-crawler-tracker'),
+        'manage_options',
+        'citlyze',
+        'citlyze_ai_access_page'
+    );
     if (function_exists('citlyze_llms_txt_page')) {
         citlyze_admin_page_hook('citlyze-llms-txt', add_submenu_page(
             'citlyze',
@@ -104,8 +101,7 @@ function citlyze_admin_legacy_redirect() {
 add_action('admin_page_access_denied', 'citlyze_admin_legacy_redirect');
 
 function citlyze_admin_plugin_action_links($links) {
-    $target = function_exists('citlyze_ai_access_page') ? 'citlyze' : 'citlyze-ai-crawler-tracker';
-    $settings_link = '<a href="' . esc_url(admin_url('admin.php?page=' . $target)) . '">' .
+    $settings_link = '<a href="' . esc_url(admin_url('admin.php?page=citlyze')) . '">' .
         esc_html__('Settings', 'citlyze-ai-crawler-tracker') . '</a>';
     array_unshift($links, $settings_link);
     return $links;
@@ -136,7 +132,8 @@ function citlyze_admin_enqueue_bundle($name, $global, $data, $extra_dependencies
     wp_set_script_translations($handle, 'citlyze-ai-crawler-tracker');
     wp_enqueue_script($handle);
     if (is_readable($dir . 'admin.css')) {
-        wp_enqueue_style('citlyze-admin', plugins_url('build/admin.css', CITLYZE_PLUGIN_FILE), array('wp-components'), $asset['version']);
+        // The plugin's version: a bundle's hash does not change with the styles.
+        wp_enqueue_style('citlyze-admin', plugins_url('build/admin.css', CITLYZE_PLUGIN_FILE), array('wp-components'), CITLYZE_CRAWLER_VERSION);
     }
     return true;
 }
@@ -161,7 +158,7 @@ function citlyze_admin_footer() {
  * Dashboard and Plugins screens only, gone for good once dismissed.
  */
 function citlyze_admin_welcome_notice() {
-    if (!function_exists('citlyze_ai_access_page') || !current_user_can('manage_options')) {
+    if (!current_user_can('manage_options')) {
         return;
     }
     $screen = function_exists('get_current_screen') ? get_current_screen() : null;

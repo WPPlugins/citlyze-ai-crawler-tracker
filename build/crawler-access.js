@@ -658,6 +658,16 @@
 
   var CLOUDFLARE_BEGIN = /^#\s*BEGIN Cloudflare Managed content\s*$/im;
   var CLOUDFLARE_END = /^#\s*END Cloudflare Managed content\s*$/im;
+  function splitCloudflare(text) {
+    const begin = CLOUDFLARE_BEGIN.exec(text);
+    if (!begin) return { block: null, rest: text };
+    const from = text.slice(begin.index);
+    const end = CLOUDFLARE_END.exec(from);
+    return {
+      block: end ? from.slice(0, end.index) : from,
+      rest: text.slice(0, begin.index) + (end ? from.slice(end.index + end[0].length) : "")
+    };
+  }
   function groupsOf(text) {
     const firstDirective = text.split(/\r?\n/).map((line) => line.split("#")[0].trim()).find((line) => line.includes(":"));
     const normalized = firstDirective && !/^user-agent\s*:/i.test(firstDirective) && !/^sitemap\s*:/i.test(firstDirective) ? `User-agent: *
@@ -678,6 +688,14 @@ ${text}` : text;
   }
   function normalize(text) {
     return text.split(/\r?\n/).map((line) => line.trimEnd()).join("\n").trim();
+  }
+  function findRun(lines, target) {
+    if (!target) return -1;
+    const wanted = target.split("\n");
+    for (let start = 0; start + wanted.length <= lines.length; start += 1) {
+      if (wanted.every((line, offset) => lines[start + offset].trimEnd() === line)) return start;
+    }
+    return -1;
   }
   var FAILING_ROBOTS = "User-agent: *\nDisallow: /\n";
   function analyzeSources(input) {
@@ -715,21 +733,20 @@ ${text}` : text;
           break;
         }
       }
-      const names = printers.map((printer) => printer.name).filter(Boolean).join(", ");
-      sources.push(
-        printers.length === 1 ? { kind: printers[0].kind, name: printers[0].name, text: printed || served } : { kind: "printers", name: names, text: printed || served }
-      );
+      const start = changedOutside ? findRun(lines, target) : -1;
+      const ahead = start >= 0 ? lines.slice(0, start).join("\n") : printed || served;
+      const text = splitCloudflare(ahead).rest;
+      if (text.trim() !== "") {
+        const names = printers.map((printer) => printer.name).filter(Boolean).join(", ");
+        sources.push(
+          printers.length === 1 ? { kind: printers[0].kind, name: printers[0].name, text } : { kind: "printers", name: names, text }
+        );
+      }
     }
-    const begin = CLOUDFLARE_BEGIN.exec(served);
-    const cloudflareManaged = Boolean(begin);
-    if (begin) {
-      const rest = served.slice(begin.index);
-      const end = CLOUDFLARE_END.exec(rest);
-      sources.push({
-        kind: "cloudflare",
-        name: "Cloudflare",
-        text: end ? rest.slice(0, end.index) : rest
-      });
+    const managed = splitCloudflare(served).block;
+    const cloudflareManaged = managed !== null;
+    if (managed !== null) {
+      sources.push({ kind: "cloudflare", name: "Cloudflare", text: managed });
     }
     if (changedOutside) {
       sources.push({ kind: "external", name: "", text: served });
@@ -919,6 +936,28 @@ ${text}` : text;
     return left.length === right.length && left.every((id, index) => id === right[index]);
   }
 
+  async function copyText(text, shown) {
+    const clipboard = typeof navigator === "undefined" ? void 0 : navigator.clipboard;
+    if (clipboard && typeof clipboard.writeText === "function") {
+      try {
+        await clipboard.writeText(text);
+        return "copied";
+      } catch {
+      }
+    }
+    try {
+      const selection = shown?.ownerDocument.defaultView?.getSelection();
+      if (!shown || !selection) return "selected";
+      selection.selectAllChildren(shown);
+      if (shown.ownerDocument.execCommand("copy")) {
+        selection.removeAllRanges();
+        return "copied";
+      }
+    } catch {
+    }
+    return "selected";
+  }
+
   var useState = wp.element.useState;
   var useEffect = wp.element.useEffect;
   var useMemo = wp.element.useMemo;
@@ -1034,17 +1073,21 @@ ${text}` : text;
     return /* @__PURE__ */ wp.element.createElement("div", { className: "citlyze-summary" }, tiles.map((tile) => /* @__PURE__ */ wp.element.createElement("div", { className: `citlyze-tile ${tile.warn ? "is-warn" : ""}`, key: tile.label }, /* @__PURE__ */ wp.element.createElement("span", { className: "citlyze-tile-value" }, sprintf(__("%1$d of %2$d", "citlyze-ai-crawler-tracker"), tile.value.allowed, tile.value.total)), /* @__PURE__ */ wp.element.createElement("span", { className: "citlyze-tile-label" }, tile.label), /* @__PURE__ */ wp.element.createElement("span", { className: "citlyze-muted" }, __("allowed", "citlyze-ai-crawler-tracker")))));
   }
   function CopyBlock({ text }) {
-    const [copied, setCopied] = useState(false);
-    return /* @__PURE__ */ wp.element.createElement("div", { className: "citlyze-copy" }, /* @__PURE__ */ wp.element.createElement("pre", null, text), /* @__PURE__ */ wp.element.createElement(
+    const [copied, setCopied] = useState("no");
+    const shown = useRef(null);
+    return /* @__PURE__ */ wp.element.createElement("div", { className: "citlyze-copy" }, /* @__PURE__ */ wp.element.createElement("pre", { ref: shown }, text), /* @__PURE__ */ wp.element.createElement(
       Button,
       {
         variant: "secondary",
         onClick: () => {
-          void navigator.clipboard?.writeText(text).then(() => setCopied(true));
+          void copyText(text, shown.current).then((result) => setCopied(result === "copied" ? "yes" : "by-hand"));
         }
       },
-      copied ? __("Copied", "citlyze-ai-crawler-tracker") : __("Copy rules", "citlyze-ai-crawler-tracker")
-    ));
+      copied === "yes" ? __("Copied", "citlyze-ai-crawler-tracker") : __("Copy rules", "citlyze-ai-crawler-tracker")
+    ), copied === "by-hand" ? /* @__PURE__ */ wp.element.createElement("p", { className: "citlyze-muted", role: "status" }, __(
+      "Your browser blocked copying. Select the rules above and press Ctrl+C, or Cmd+C on a Mac.",
+      "citlyze-ai-crawler-tracker"
+    )) : null);
   }
   function Findings({
     state,
